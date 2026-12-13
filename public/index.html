@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>DeskMate PRO</title>
+<style>
+:root{--bg:#e9f2f0;--card:#fff;--ink:#0d2a2c;--mute:#587479;--line:#cadfdb;--acc:#0f766e;--ok:#16a34a;--warn:#d97706;--bad:#e11d48}
+@media(prefers-color-scheme:dark){:root{--bg:#0a1517;--card:#122326;--ink:#e5f4f1;--mute:#8db0b0;--line:#244043;--acc:#5eead4;--ok:#4ade80;--warn:#fbbf24;--bad:#fb7185}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:560px;margin:0 auto;padding:16px 14px 130px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+h1{font-size:1.3rem;margin:0;letter-spacing:.03em}
+h3{margin:22px 0 8px;font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
+.pill{display:inline-flex;gap:7px;align-items:center;font-size:.8rem;color:var(--mute);border:1px solid var(--line);border-radius:99px;padding:3px 11px;background:var(--card)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--bad)}.dot.on{background:var(--ok)}
+.tag{position:relative;display:flex;gap:18px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:22px 26px}
+.tag:before,.tag:after{content:"";position:absolute;top:50%;width:22px;height:22px;margin-top:-11px;border-radius:50%;background:var(--bg);border:1px solid var(--line)}
+.tag:before{left:-12px}.tag:after{right:-12px}
+.ring{position:relative;flex:0 0 96px;height:96px;--c:var(--mute)}
+.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:7}.ring .tr{stroke:var(--line)}
+.ring .ar{stroke:var(--c);stroke-linecap:round;stroke-dasharray:276.5;stroke-dashoffset:276.5;transition:stroke-dashoffset .8s,stroke .4s}
+.ring b{position:absolute;inset:0;display:grid;place-items:center;font-size:1.6rem;letter-spacing:.04em}
+.s0 .ring{--c:var(--acc)}.s1 .ring{--c:var(--ok);filter:drop-shadow(0 0 7px var(--ok))}.s2 .ring{--c:var(--warn)}
+.s0 .status{color:var(--acc)}.s1 .status{color:var(--ok)}.s2 .status{color:var(--warn)}.s4 .status{color:var(--bad)}
+@media(prefers-reduced-motion:no-preference){.s0 .ring svg{animation:pl 2s ease-in-out infinite}.s2 .ring{animation:pl 3s ease-in-out infinite}}
+@keyframes pl{50%{opacity:.4}}
+.who{min-width:0;flex:1}.who h2{margin:0;font-size:1.45rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status{font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:.8rem;color:var(--mute);margin:2px 0}
+.sub{color:var(--mute);font-size:.9rem}
+.qact{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.qact button{padding:9px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);font-weight:600;font-size:.85rem;cursor:pointer}
+.qact .pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+@media(prefers-color-scheme:dark){.qact .pri{color:#04211e}}
+.tl{position:relative;height:44px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.tl i{position:absolute;display:block}
+.blk{top:9px;bottom:9px;border-radius:7px;background:var(--mute);min-width:5px;opacity:.8}
+.blk.k0{background:var(--acc)}.blk.k1{background:var(--ok)}.blk.k2{background:var(--warn)}
+.mt{top:3px;width:9px;height:9px;background:var(--ink);transform:rotate(45deg);margin-left:-4px}
+.nw{top:0;bottom:0;width:2px;background:var(--bad)}
+.ticks{display:flex;justify-content:space-between;font-size:.7rem;color:var(--mute);padding:3px 2px}
+.item{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:16px;background:var(--card);margin-top:9px}
+.item .t{font-variant-numeric:tabular-nums;font-weight:700;min-width:92px}.item .t small{display:block;font-weight:400;color:var(--mute)}
+.item .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip{font-size:.7rem;padding:1px 8px;border-radius:99px;border:1px solid currentColor;margin-left:6px;color:var(--mute)}
+.x{border:0;background:none;color:var(--mute);font-size:1.4rem;cursor:pointer;padding:0 6px}
+button{font:inherit;color:inherit}
+.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(18px + env(safe-area-inset-bottom));border:0;border-radius:99px;padding:15px 28px;background:var(--acc);color:#fff;font-weight:700;box-shadow:0 8px 24px #0005;cursor:pointer}
+@media(prefers-color-scheme:dark){.fab{color:#04211e}}
+dialog{border:0;border-radius:24px;width:min(520px,94vw);padding:20px;background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0008}
+label{display:block;margin-top:12px;font-size:.85rem;color:var(--mute)}
+input{width:100%;padding:11px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:inherit}
+.chips{display:flex;gap:8px;margin-top:12px}.chips button{flex:1;padding:10px 0;border:1px solid var(--line);border-radius:12px;background:var(--bg);cursor:pointer}
+.chips button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.row{display:flex;gap:10px;margin-top:18px}.row button{flex:1;padding:13px;border-radius:14px;border:1px solid var(--line);background:var(--bg);font-weight:600;cursor:pointer}
+.row .pri{background:var(--acc);border-color:var(--acc);color:#fff}
+details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-top:22px}
+summary{cursor:pointer;font-weight:600}
+.seg label{display:flex;gap:8px;align-items:center;margin-top:8px;color:var(--ink)}.seg input{width:auto}
+#tb{margin-top:12px;padding:11px 16px;border-radius:12px;border:1px solid var(--line);background:var(--bg);cursor:pointer}
+#toast{position:fixed;left:50%;top:14px;transform:translate(-50%,-90px);background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:14px;transition:transform .3s;max-width:92vw;z-index:9}
+#toast.show{transform:translate(-50%,0)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>DeskMate PRO</h1>
+    <span class="pill"><i class="dot" id="wd"></i><span id="espSt">Syncing...</span></span>
+  </header>
+
+  <section class="tag" id="hero">
+    <div class="ring">
+      <svg viewBox="0 0 100 100"><circle class="tr" cx="50" cy="50" r="44"/><circle class="ar" id="ar" cx="50" cy="50" r="44"/></svg>
+      <b id="ini">--</b>
+    </div>
+    <div class="who">
+      <h2 id="nm">Desk</h2>
+      <div class="status" id="stt">Loading</div>
+      <div class="sub" id="sub"></div>
+      <div class="qact" id="qact"></div>
+    </div>
+  </section>
+
+  <h3>Today</h3>
+  <div class="tl" id="tl"></div>
+  <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+
+  <h3>Bookings</h3>
+  <div id="list"></div>
+
+  <h3>Activity</h3>
+  <div id="log" class="sub"></div>
+
+  <details>
+    <summary>Desk Buzzer Settings</summary>
+    <p class="sub">Buzzer rings only at exact meeting start time (never 5 min early).</p>
+    <div class="seg">
+      <label><input type="radio" name="bz" value="0">Passive buzzer (2.8 kHz tone)</label>
+      <label><input type="radio" name="bz" value="1">Active buzzer (steady DC)</label>
+    </div>
+    <button id="tb" type="button">Test desk buzzer</button>
+  </details>
+</div>
+
+<button class="fab" id="fab">+ Book online</button>
+
+<dialog id="dlg">
+  <form id="fm">
+    <h3 style="margin-top:0">Book the desk online</h3>
+    <label>Your Name<input id="fn" maxlength="23" required list="nl" autocomplete="off"></label>
+    <datalist id="nl"></datalist>
+    <label>Date<input type="date" id="fd" required></label>
+    <label>Start time<input type="time" id="fs" value="09:00" required></label>
+    <div class="chips" id="ch">
+      <button type="button" data-m="30">30m</button>
+      <button type="button" data-m="60" class="on">1h</button>
+      <button type="button" data-m="120">2h</button>
+      <button type="button" data-m="240">4h</button>
+      <button type="button" data-m="480">8h</button>
+    </div>
+    <label>Meeting alert at (optional)<input type="time" id="fq"></label>
+    <div class="row">
+      <button type="button" id="cx">Cancel</button>
+      <button class="pri">Confirm Booking</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+let S = null, dur = 60;
+const $ = id => document.getElementById(id);
+const NM = ["Waiting for check-in", "Present", "Temporary hold", "Checked out", "No-show"];
+
+function two(n) { return ("0" + n).slice(-2); }
+function fmtHM(sec) {
+  const d = new Date(sec * 1000);
+  return two(d.getHours()) + ":" + two(d.getMinutes());
+}
+function fmtDate(sec) {
+  const d = new Date(sec * 1000);
+  return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}
+function fmtLogTime(sec) {
+  const d = new Date(sec * 1000);
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " " + fmtHM(sec);
+}
+function dhm(s) {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}h ${two(m)}m` : `${Math.max(1, m)} min`;
+}
+function toast(msg) {
+  const e = $("toast");
+  e.textContent = msg;
+  e.className = "show";
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => e.className = "", 3500);
+}
+function ini(n) {
+  const p = n.trim().split(/\s+/);
+  return (p[0][0] + (p[1] ? p[1][0] : (p[0][1] || ""))).toUpperCase();
+}
+async function postAct(payload) {
+  const r = await fetch("/api/desk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Request failed");
+  return j;
+}
+function act(payload, msg) {
+  postAct(payload).then(() => { if (msg) toast(msg); load(); }).catch(e => toast(e.message));
+}
+
+function draw() {
+  if (!S) return;
+  const now = Math.floor(Date.now() / 1000);
+  const b = S.bookings || [];
+  const cur = b.find(x => x.id === S.curId) || null;
+  const nxt = b.find(x => x.state === 0 && x.s > now) || null;
+
+  $("wd").className = S.espOnline ? "dot on" : "dot";
+  $("espSt").textContent = S.espOnline ? "Desk Online" : "Desk Offline";
+
+  let st = -1, nm = "Desk is free", stt = "Available", sub = "Book online or press B1 at desk", ar = 0, ii = "--";
+  const qa = $("qact");
+  qa.innerHTML = "";
+
+  if (cur) {
+    st = cur.state;
+    nm = cur.name;
+    stt = NM[st];
+    ii = ini(cur.name);
+    ar = (now - cur.s) / (cur.e - cur.s);
+    sub = `${dhm(cur.e - now)} left`;
+    if (cur.m && cur.m > now) sub += ` · meeting ${fmtHM(cur.m)}`;
+
+    if (st === 0) {
+      qa.innerHTML = `<button class="pri" onclick="act({action:'checkin'},'Checked in')">Check In Now</button>`;
+    } else if (st === 1) {
+      qa.innerHTML = `
+        <button onclick="act({action:'hold'},'On temporary hold')">Step Out</button>
+        <button onclick="act({action:'extend'},'Extended +30m')">+30m</button>
+        <button onclick="act({action:'checkout'},'Checked out')">Check Out</button>`;
+    } else if (st === 2) {
+      qa.innerHTML = `
+        <button class="pri" onclick="act({action:'back'},'Welcome back')">I'm Back</button>
+        <button onclick="act({action:'checkout'},'Checked out')">Check Out</button>`;
+    }
+  } else {
+    if (nxt) sub = `Next: ${nxt.name} at ${fmtHM(nxt.s)} (${fmtDate(nxt.s)})`;
+    qa.innerHTML = `
+      <button class="pri" onclick="act({action:'walkup',mins:60},'Claimed for 1 hour')">Walk-Up 1h</button>
+      <button onclick="act({action:'walkup',mins:120},'Claimed for 2 hours')">Walk-Up 2h</button>`;
+  }
+
+  $("hero").className = "tag s" + st;
+  $("nm").textContent = nm;
+  $("stt").textContent = stt;
+  $("sub").textContent = sub;
+  $("ini").textContent = ii;
+  $("ar").style.strokeDashoffset = 276.5 * (1 - Math.min(1, Math.max(0, ar)));
+
+  // 24-hour local timeline
+  const d0 = new Date();
+  d0.setHours(0, 0, 0, 0);
+  const day0 = Math.floor(d0.getTime() / 1000);
+  let h = "";
+  b.forEach(x => {
+    let l = (x.s - day0) / 864, r = (x.e - day0) / 864;
+    if (r <= 0 || l >= 100) return;
+    l = Math.max(0, l); r = Math.min(100, r);
+    h += `<i class="blk k${x.state}" style="left:${l}%;width:${r - l}%"></i>`;
+    if (x.m && x.m > day0 && x.m < day0 + 86400) {
+      h += `<i class="mt" style="left:${(x.m - day0) / 864}%"></i>`;
+    }
+  });
+  h += `<i class="nw" style="left:${(now - day0) / 864}%"></i>`;
+  $("tl").innerHTML = h;
+
+  // Bookings list
+  const L = $("list");
+  L.innerHTML = "";
+  if (!b.length) L.innerHTML = `<div class="sub">No bookings yet.</div>`;
+  b.forEach(x => {
+    const badge = ["waiting", "present", "on hold", "ended", "no-show"][x.state];
+    const srcTag = x.source === "walkup" ? `<span class="chip">in-place</span>` : "";
+    const mtTag = x.m ? `<span class="chip">meet ${fmtHM(x.m)}</span>` : "";
+    const row = document.createElement("div");
+    row.className = "item";
+    row.innerHTML = `
+      <div class="t">${fmtHM(x.s)}-${fmtHM(x.e)}<small>${fmtDate(x.s)}</small></div>
+      <div class="n">${x.name}<span class="chip">${badge}</span>${srcTag}${mtTag}</div>
+      <button class="x" title="Remove">&times;</button>`;
+    row.querySelector(".x").onclick = () => {
+      if (confirm("Remove this booking?")) act({ action: "delete", id: x.id }, "Removed");
+    };
+    L.appendChild(row);
+  });
+
+  // Activity log
+  const g = $("log");
+  g.innerHTML = "";
+  if (!S.logs || !S.logs.length) g.textContent = "No activity yet.";
+  else S.logs.forEach(e => {
+    const div = document.createElement("div");
+    div.textContent = `${fmtLogTime(e.t)} · ${e.name} · ${e.event}`;
+    g.appendChild(div);
+  });
+
+  // Autocomplete names & buzzer mode
+  const nl = $("nl");
+  nl.innerHTML = "";
+  [...new Set(b.map(x => x.name))].forEach(name => {
+    const o = document.createElement("option");
+    o.value = name;
+    nl.appendChild(o);
+  });
+  document.querySelectorAll("input[name=bz]").forEach(r => r.checked = (Number(r.value) === Number(S.buzMode)));
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/desk");
+    S = await r.json();
+    draw();
+  } catch (e) {
+    $("wd").className = "dot";
+    $("espSt").textContent = "Offline";
+  }
+}
+
+$("fab").onclick = () => {
+  const d = new Date();
+  $("fd").value = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  $("dlg").showModal();
+};
+$("cx").onclick = () => $("dlg").close();
+$("ch").onclick = e => {
+  const m = e.target.getAttribute("data-m");
+  if (!m) return;
+  dur = Number(m);
+  [...$("ch").children].forEach(c => c.className = c === e.target ? "on" : "");
+};
+$("fm").onsubmit = async e => {
+  e.preventDefault();
+  const s = Math.floor(new Date(`${$("fd").value}T${$("fs").value}:00`).getTime() / 1000);
+  const m = $("fq").value ? Math.floor(new Date(`${$("fd").value}T${$("fq").value}:00`).getTime() / 1000) : 0;
+  try {
+    await postAct({ action: "book", name: $("fn").value, s, dur, m });
+    $("dlg").close();
+    $("fn").value = "";
+    $("fq").value = "";
+    toast("Desk booked online");
+    load();
+  } catch (err) {
+    toast(err.message);
+  }
+};
+document.querySelectorAll("input[name=bz]").forEach(r => {
+  r.onchange = () => act({ action: "buzzer", mode: Number(r.value) }, "Buzzer mode updated");
+});
+$("tb").onclick = () => act({ action: "buzzer", test: 1 }, "Sending test beep to desk...");
+
+setInterval(load, 4000);
+load();
+</script>
+</body>
+</html>
