@@ -3,118 +3,362 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>DeskMate PRO</title>
+<title>DeskMate PRO — Smart Workspace Console</title>
 <style>
-:root{--bg:#e9f2f0;--card:#fff;--ink:#0d2a2c;--mute:#587479;--line:#cadfdb;--acc:#0f766e;--ok:#16a34a;--warn:#d97706;--bad:#e11d48}
-@media(prefers-color-scheme:dark){:root{--bg:#0a1517;--card:#122326;--ink:#e5f4f1;--mute:#8db0b0;--line:#244043;--acc:#5eead4;--ok:#4ade80;--warn:#fbbf24;--bad:#fb7185}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-.wrap{max-width:560px;margin:0 auto;padding:16px 14px 130px}
-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
-h1{font-size:1.3rem;margin:0;letter-spacing:.03em}
-h3{margin:22px 0 8px;font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
-.pill{display:inline-flex;gap:7px;align-items:center;font-size:.8rem;color:var(--mute);border:1px solid var(--line);border-radius:99px;padding:3px 11px;background:var(--card)}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--bad)}.dot.on{background:var(--ok)}
-.tag{position:relative;display:flex;gap:18px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:22px 26px}
-.tag:before,.tag:after{content:"";position:absolute;top:50%;width:22px;height:22px;margin-top:-11px;border-radius:50%;background:var(--bg);border:1px solid var(--line)}
-.tag:before{left:-12px}.tag:after{right:-12px}
-.ring{position:relative;flex:0 0 96px;height:96px;--c:var(--mute)}
-.ring svg{width:100%;height:100%;transform:rotate(-90deg)}
-.ring circle{fill:none;stroke-width:7}.ring .tr{stroke:var(--line)}
-.ring .ar{stroke:var(--c);stroke-linecap:round;stroke-dasharray:276.5;stroke-dashoffset:276.5;transition:stroke-dashoffset .8s,stroke .4s}
-.ring b{position:absolute;inset:0;display:grid;place-items:center;font-size:1.6rem;letter-spacing:.04em}
-.s0 .ring{--c:var(--acc)}.s1 .ring{--c:var(--ok);filter:drop-shadow(0 0 7px var(--ok))}.s2 .ring{--c:var(--warn)}
-.s0 .status{color:var(--acc)}.s1 .status{color:var(--ok)}.s2 .status{color:var(--warn)}.s4 .status{color:var(--bad)}
-@media(prefers-reduced-motion:no-preference){.s0 .ring svg{animation:pl 2s ease-in-out infinite}.s2 .ring{animation:pl 3s ease-in-out infinite}}
-@keyframes pl{50%{opacity:.4}}
-.who{min-width:0;flex:1}.who h2{margin:0;font-size:1.45rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.status{font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:.8rem;color:var(--mute);margin:2px 0}
-.sub{color:var(--mute);font-size:.9rem}
-.qact{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-.qact button{padding:9px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);font-weight:600;font-size:.85rem;cursor:pointer}
-.qact .pri{background:var(--acc);color:#fff;border-color:var(--acc)}
-@media(prefers-color-scheme:dark){.qact .pri{color:#04211e}}
-.tl{position:relative;height:44px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.tl i{position:absolute;display:block}
-.blk{top:9px;bottom:9px;border-radius:7px;background:var(--mute);min-width:5px;opacity:.8}
-.blk.k0{background:var(--acc)}.blk.k1{background:var(--ok)}.blk.k2{background:var(--warn)}
-.mt{top:3px;width:9px;height:9px;background:var(--ink);transform:rotate(45deg);margin-left:-4px}
-.nw{top:0;bottom:0;width:2px;background:var(--bad)}
-.ticks{display:flex;justify-content:space-between;font-size:.7rem;color:var(--mute);padding:3px 2px}
-.item{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:16px;background:var(--card);margin-top:9px}
-.item .t{font-variant-numeric:tabular-nums;font-weight:700;min-width:92px}.item .t small{display:block;font-weight:400;color:var(--mute)}
-.item .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip{font-size:.7rem;padding:1px 8px;border-radius:99px;border:1px solid currentColor;margin-left:6px;color:var(--mute)}
-.x{border:0;background:none;color:var(--mute);font-size:1.4rem;cursor:pointer;padding:0 6px}
-button{font:inherit;color:inherit}
-.fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(18px + env(safe-area-inset-bottom));border:0;border-radius:99px;padding:15px 28px;background:var(--acc);color:#fff;font-weight:700;box-shadow:0 8px 24px #0005;cursor:pointer}
-@media(prefers-color-scheme:dark){.fab{color:#04211e}}
-dialog{border:0;border-radius:24px;width:min(520px,94vw);padding:20px;background:var(--card);color:var(--ink)}
-dialog::backdrop{background:#0008}
-label{display:block;margin-top:12px;font-size:.85rem;color:var(--mute)}
-input{width:100%;padding:11px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font:inherit}
-.chips{display:flex;gap:8px;margin-top:12px}.chips button{flex:1;padding:10px 0;border:1px solid var(--line);border-radius:12px;background:var(--bg);cursor:pointer}
-.chips button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
-.row{display:flex;gap:10px;margin-top:18px}.row button{flex:1;padding:13px;border-radius:14px;border:1px solid var(--line);background:var(--bg);font-weight:600;cursor:pointer}
-.row .pri{background:var(--acc);border-color:var(--acc);color:#fff}
-details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;margin-top:22px}
-summary{cursor:pointer;font-weight:600}
-.seg label{display:flex;gap:8px;align-items:center;margin-top:8px;color:var(--ink)}.seg input{width:auto}
-#tb{margin-top:12px;padding:11px 16px;border-radius:12px;border:1px solid var(--line);background:var(--bg);cursor:pointer}
-#toast{position:fixed;left:50%;top:14px;transform:translate(-50%,-90px);background:var(--ink);color:var(--bg);padding:11px 18px;border-radius:14px;transition:transform .3s;max-width:92vw;z-index:9}
-#toast.show{transform:translate(-50%,0)}
+:root {
+  --bg: #f1f6f5;
+  --bg-grad: radial-gradient(circle at 12% 10%, #d8f1ec 0%, transparent 45%), radial-gradient(circle at 88% 85%, #e2ece9 0%, transparent 45%);
+  --card: rgba(255, 255, 255, 0.88);
+  --card-solid: #ffffff;
+  --ink: #0c2426;
+  --mute: #526e73;
+  --line: #cfe0dd;
+  --acc: #0d9488;
+  --acc-soft: rgba(13, 148, 136, 0.12);
+  --ok: #16a34a;
+  --warn: #d97706;
+  --bad: #e11d48;
+  --shadow: 0 12px 32px -8px rgba(12, 36, 38, 0.08);
+}
+[data-theme="dark"] {
+  --bg: #071113;
+  --bg-grad: radial-gradient(circle at 15% 10%, #0e2c30 0%, transparent 45%), radial-gradient(circle at 85% 90%, #102226 0%, transparent 45%);
+  --card: rgba(17, 34, 38, 0.86);
+  --card-solid: #112226;
+  --ink: #e7f6f3;
+  --mute: #8bb0b0;
+  --line: #213d42;
+  --acc: #2dd4bf;
+  --acc-soft: rgba(45, 212, 191, 0.14);
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #fb7185;
+  --shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.45);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--bg);
+  background-image: var(--bg-grad);
+  color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  transition: background-color 0.3s, color 0.3s;
+}
+.shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 20px 18px 110px;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+.brand { display: flex; align-items: center; gap: 10px; }
+.logo {
+  width: 36px; height: 36px; border-radius: 11px;
+  background: linear-gradient(135deg, var(--acc), #0284c7);
+  display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 1rem;
+  box-shadow: 0 6px 16px var(--acc-soft);
+}
+h1 { font-size: 1.35rem; margin: 0; letter-spacing: -0.01em; }
+.hdr-right { display: flex; align-items: center; gap: 10px; }
+.pill {
+  display: inline-flex; gap: 7px; align-items: center;
+  font-size: 0.8rem; font-weight: 600; color: var(--mute);
+  border: 1px solid var(--line); border-radius: 99px;
+  padding: 6px 13px; background: var(--card); backdrop-filter: blur(10px);
+}
+.theme-btn {
+  border: 1px solid var(--line); background: var(--card); color: var(--ink);
+  border-radius: 99px; padding: 6px 13px; font-size: 0.8rem; font-weight: 600;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+}
+.theme-btn:hover { border-color: var(--acc); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+.dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+/* Desktop 2-Column Grid */
+.grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+@media (min-width: 880px) {
+  .grid { grid-template-columns: 420px 1fr; align-items: start; }
+  .fab { display: none; }
+}
+
+.card {
+  background: var(--card);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  padding: 22px;
+  box-shadow: var(--shadow);
+  transition: transform 0.2s, border-color 0.3s;
+}
+.sec-title {
+  margin: 0 0 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--mute);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+/* Desk Pass Hero Card */
+.pass {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+}
+.ring {
+  position: relative;
+  flex: 0 0 104px;
+  height: 104px;
+  --c: var(--ok);
+}
+.ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 7.5; }
+.ring .tr { stroke: var(--line); }
+.ring .ar {
+  stroke: var(--c);
+  stroke-linecap: round;
+  stroke-dasharray: 276.5;
+  stroke-dashoffset: 276.5;
+  transition: stroke-dashoffset 0.8s ease, stroke 0.4s;
+}
+.ring b {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  font-size: 1.55rem; letter-spacing: 0.03em;
+}
+.s-1 .ring { --c: var(--ok); }
+.s0 .ring { --c: var(--acc); }
+.s1 .ring { --c: var(--bad); filter: drop-shadow(0 0 8px rgba(225,29,72,0.35)); }
+.s2 .ring { --c: var(--warn); }
+
+.s-1 .status { color: var(--ok); }
+.s0 .status { color: var(--acc); }
+.s1 .status { color: var(--bad); }
+.s2 .status { color: var(--warn); }
+
+@keyframes pulse { 50% { opacity: 0.45; } }
+.s0 .ring svg, .s2 .ring { animation: pulse 2.2s ease-in-out infinite; }
+
+.who { min-width: 0; flex: 1; }
+.who h2 { margin: 0; font-size: 1.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status { font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; font-size: 0.78rem; margin: 3px 0; }
+.sub { color: var(--mute); font-size: 0.9rem; }
+
+.qact { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.btn {
+  padding: 10px 15px; border-radius: 13px; border: 1px solid var(--line);
+  background: var(--card-solid); color: var(--ink); font: inherit; font-weight: 600;
+  font-size: 0.86rem; cursor: pointer; transition: transform 0.12s, border-color 0.2s;
+}
+.btn:hover { border-color: var(--acc); transform: translateY(-1px); }
+.btn.pri { background: var(--acc); color: #fff; border-color: var(--acc); }
+[data-theme="dark"] .btn.pri { color: #04211e; }
+.btn.warn { border-color: var(--warn); color: var(--warn); }
+.btn.bad { border-color: var(--bad); color: var(--bad); }
+
+/* Hardware & Dual-LED Monitor Card */
+.led-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 14px; border-radius: 16px; background: var(--acc-soft);
+  margin-bottom: 14px; gap: 10px;
+}
+.leds { display: flex; gap: 14px; align-items: center; }
+.led-item { display: flex; align-items: center; gap: 7px; font-size: 0.8rem; font-weight: 600; }
+.bulb {
+  width: 12px; height: 12px; border-radius: 50%; background: #64748b44;
+  border: 1px solid var(--line); transition: all 0.2s;
+}
+.bulb.g-on { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+.bulb.r-on { background: #ef4444; box-shadow: 0 0 10px #ef4444; }
+@keyframes blinkLed { 50% { opacity: 0.15; } }
+.bulb.blink { animation: blinkLed 0.8s infinite; }
+
+.guide-list { display: grid; gap: 8px; font-size: 0.84rem; color: var(--mute); }
+.guide-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.guide-row:last-child { border-bottom: 0; }
+.kbd {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 0.78rem; padding: 2px 7px; border-radius: 6px;
+  background: var(--card-solid); border: 1px solid var(--line); color: var(--ink); font-weight: 700;
+}
+
+/* Timeline */
+.tl {
+  position: relative; height: 48px; background: var(--card-solid);
+  border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+}
+.tl i { position: absolute; display: block; }
+.blk { top: 9px; bottom: 9px; border-radius: 8px; background: var(--mute); min-width: 6px; opacity: 0.85; }
+.blk.k0 { background: var(--acc); }
+.blk.k1 { background: var(--bad); }
+.blk.k2 { background: var(--warn); }
+.mt { top: 4px; width: 9px; height: 9px; background: var(--ink); transform: rotate(45deg); margin-left: -4px; }
+.nw { top: 0; bottom: 0; width: 2px; background: var(--ok); }
+.ticks { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--mute); padding: 5px 3px 0; }
+
+/* Bookings & Logs */
+.item {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 16px; background: var(--card-solid); margin-top: 10px;
+}
+.item .t { font-variant-numeric: tabular-nums; font-weight: 700; min-width: 96px; }
+.item .t small { display: block; font-weight: 400; color: var(--mute); }
+.item .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.chip {
+  font-size: 0.7rem; padding: 2px 8px; border-radius: 99px;
+  border: 1px solid currentColor; margin-left: 6px; color: var(--mute); font-weight: 600;
+}
+.x { border: 0; background: none; color: var(--mute); font-size: 1.4rem; cursor: pointer; padding: 0 6px; }
+.x:hover { color: var(--bad); }
+.log-feed { max-height: 210px; overflow-y: auto; display: grid; gap: 6px; font-size: 0.85rem; color: var(--mute); }
+
+/* Mobile FAB */
+.fab {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  border: 0; border-radius: 99px; padding: 15px 28px;
+  background: var(--acc); color: #fff; font-weight: 700; font-size: 0.95rem;
+  box-shadow: 0 10px 25px rgba(0,0,0,0.25); cursor: pointer; z-index: 5;
+}
+[data-theme="dark"] .fab { color: #04211e; }
+
+/* Modal */
+dialog {
+  border: 1px solid var(--line); border-radius: 24px; width: min(480px, 94vw);
+  padding: 24px; background: var(--card-solid); color: var(--ink); box-shadow: var(--shadow);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(4px); }
+label { display: block; margin-top: 13px; font-size: 0.84rem; font-weight: 600; color: var(--mute); }
+input {
+  width: 100%; margin-top: 5px; padding: 11px 12px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--bg); color: var(--ink); font: inherit;
+}
+.chips { display: flex; gap: 8px; margin-top: 12px; }
+.chips button {
+  flex: 1; padding: 10px 0; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); color: var(--ink); font-weight: 600; cursor: pointer;
+}
+.chips button.on { background: var(--acc); color: #fff; border-color: var(--acc); }
+[data-theme="dark"] .chips button.on { color: #04211e; }
+.row { display: flex; gap: 10px; margin-top: 20px; }
+.row button { flex: 1; padding: 13px; border-radius: 14px; }
+
+.seg label { display: flex; gap: 8px; align-items: center; margin-top: 8px; color: var(--ink); font-weight: 500; }
+.seg input { width: auto; margin: 0; }
+#toast {
+  position: fixed; left: 50%; top: 16px; transform: translate(-50%, -90px);
+  background: var(--ink); color: var(--bg); padding: 11px 20px; border-radius: 14px;
+  font-weight: 600; transition: transform 0.3s; max-width: 92vw; z-index: 20;
+}
+#toast.show { transform: translate(-50%, 0); }
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="shell">
   <header>
-    <h1>DeskMate PRO</h1>
-    <span class="pill"><i class="dot" id="wd"></i><span id="espSt">Syncing...</span></span>
+    <div class="brand">
+      <div class="logo">DM</div>
+      <div>
+        <h1>DeskMate PRO</h1>
+      </div>
+    </div>
+    <div class="hdr-right">
+      <button class="btn pri" id="deskBookBtn">+ New Booking</button>
+      <button class="theme-btn" id="themeBtn" type="button">Theme</button>
+      <span class="pill"><i class="dot" id="wd"></i><span id="espSt">Syncing...</span></span>
+    </div>
   </header>
 
-  <section class="tag" id="hero">
-    <div class="ring">
-      <svg viewBox="0 0 100 100"><circle class="tr" cx="50" cy="50" r="44"/><circle class="ar" id="ar" cx="50" cy="50" r="44"/></svg>
-      <b id="ini">--</b>
+  <div class="grid">
+    <!-- LEFT COLUMN: Live Status + Hardware Controls -->
+    <div style="display:grid;gap:20px;">
+      <section class="card">
+        <div class="sec-title"><span>Live Desk Status</span><span id="liveClock">--:--:--</span></div>
+        <div class="pass s-1" id="hero">
+          <div class="ring">
+            <svg viewBox="0 0 100 100"><circle class="tr" cx="50" cy="50" r="44"/><circle class="ar" id="ar" cx="50" cy="50" r="44"/></svg>
+            <b id="ini">OK</b>
+          </div>
+          <div class="who">
+            <h2 id="nm">Desk Available</h2>
+            <div class="status" id="stt">Free</div>
+            <div class="sub" id="sub">Ready for online or walk-up booking</div>
+          </div>
+        </div>
+        <div class="qact" id="qact"></div>
+      </section>
+
+      <section class="card">
+        <div class="sec-title"><span>Hardware & Two-LED Mirror</span><span>ESP32-C3</span></div>
+        <div class="led-bar">
+          <div class="leds">
+            <div class="led-item"><span class="bulb" id="ledG"></span>Green LED</div>
+            <div class="led-item"><span class="bulb" id="ledR"></span>Red LED</div>
+          </div>
+          <span class="sub" id="ledDesc" style="font-size:0.78rem;font-weight:600;">Desk Free</span>
+        </div>
+        <div class="guide-list">
+          <div class="guide-row"><span>Book at Desk (when Free)</span><span class="kbd">B1 → B2:Next → B1:OK</span></div>
+          <div class="guide-row"><span>Check In (when Waiting)</span><span class="kbd">Press B1</span></div>
+          <div class="guide-row"><span>Step Away (Temp Out)</span><span class="kbd">Press B2</span></div>
+          <div class="guide-row"><span>Return (After Temp Out)</span><span class="kbd">Press B1</span></div>
+          <div class="guide-row"><span>Extend +30m / End Early</span><span class="kbd">Hold B1 / Hold B2</span></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="sec-title"><span>Buzzer Configuration</span><span>Exact Meeting Alert</span></div>
+        <div class="seg">
+          <label><input type="radio" name="bz" value="0">Passive buzzer (2.8 kHz tone)</label>
+          <label><input type="radio" name="bz" value="1">Active buzzer (steady DC)</label>
+        </div>
+        <button class="btn" id="tb" type="button" style="margin-top:12px;width:100%;">Test Desk Buzzer (3 Beeps)</button>
+      </section>
     </div>
-    <div class="who">
-      <h2 id="nm">Desk</h2>
-      <div class="status" id="stt">Loading</div>
-      <div class="sub" id="sub"></div>
-      <div class="qact" id="qact"></div>
+
+    <!-- RIGHT COLUMN: Timeline + Bookings + Activity -->
+    <div style="display:grid;gap:20px;">
+      <section class="card">
+        <div class="sec-title"><span>24-Hour Schedule Timeline</span><span>Today</span></div>
+        <div class="tl" id="tl"></div>
+        <div class="ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+      </section>
+
+      <section class="card">
+        <div class="sec-title"><span>Bookings</span><span id="bkCount">0 active</span></div>
+        <div id="list"></div>
+      </section>
+
+      <section class="card">
+        <div class="sec-title"><span>Live Activity Feed</span><span>Latest 30</span></div>
+        <div id="log" class="log-feed"></div>
+      </section>
     </div>
-  </section>
-
-  <h3>Today</h3>
-  <div class="tl" id="tl"></div>
-  <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
-
-  <h3>Bookings</h3>
-  <div id="list"></div>
-
-  <h3>Activity</h3>
-  <div id="log" class="sub"></div>
-
-  <details>
-    <summary>Desk Buzzer Settings</summary>
-    <p class="sub">Buzzer rings only at exact meeting start time (never 5 min early).</p>
-    <div class="seg">
-      <label><input type="radio" name="bz" value="0">Passive buzzer (2.8 kHz tone)</label>
-      <label><input type="radio" name="bz" value="1">Active buzzer (steady DC)</label>
-    </div>
-    <button id="tb" type="button">Test desk buzzer</button>
-  </details>
+  </div>
 </div>
 
-<button class="fab" id="fab">+ Book online</button>
+<button class="fab" id="fab">+ Book Desk</button>
 
 <dialog id="dlg">
   <form id="fm">
-    <h3 style="margin-top:0">Book the desk online</h3>
-    <label>Your Name<input id="fn" maxlength="23" required list="nl" autocomplete="off"></label>
+    <div class="sec-title" style="margin-bottom:8px;"><span>Reserve Desk</span><span>Online / Instant</span></div>
+    <label>Your Name<input id="fn" maxlength="23" placeholder="e.g. Kanchana" required list="nl" autocomplete="off"></label>
     <datalist id="nl"></datalist>
     <label>Date<input type="date" id="fd" required></label>
-    <label>Start time<input type="time" id="fs" value="09:00" required></label>
+    <label>Start Time<input type="time" id="fs" required></label>
     <div class="chips" id="ch">
       <button type="button" data-m="30">30m</button>
       <button type="button" data-m="60" class="on">1h</button>
@@ -122,10 +366,10 @@ summary{cursor:pointer;font-weight:600}
       <button type="button" data-m="240">4h</button>
       <button type="button" data-m="480">8h</button>
     </div>
-    <label>Meeting alert at (optional)<input type="time" id="fq"></label>
+    <label>Meeting Alert Time (optional — rings at exact time)<input type="time" id="fq"></label>
     <div class="row">
-      <button type="button" id="cx">Cancel</button>
-      <button class="pri">Confirm Booking</button>
+      <button type="button" class="btn" id="cx">Cancel</button>
+      <button class="btn pri">Confirm Booking</button>
     </div>
   </form>
 </dialog>
@@ -135,7 +379,17 @@ summary{cursor:pointer;font-weight:600}
 <script>
 let S = null, dur = 60;
 const $ = id => document.getElementById(id);
-const NM = ["Waiting for check-in", "Present", "Temporary hold", "Checked out", "No-show"];
+const NM = ["Waiting for Check-In", "Present (In Use)", "Temp Out (Stepped Away)", "Ended", "No-Show"];
+
+// Theme Management (Light / Dark Mode)
+function applyTheme(t) {
+  document.documentElement.setAttribute("data-theme", t);
+  localStorage.setItem("dm_theme", t);
+  $("themeBtn").textContent = t === "dark" ? "Light Mode" : "Dark Mode";
+}
+const savedTheme = localStorage.getItem("dm_theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+applyTheme(savedTheme);
+$("themeBtn").onclick = () => applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
 
 function two(n) { return ("0" + n).slice(-2); }
 function fmtHM(sec) {
@@ -152,15 +406,17 @@ function fmtLogTime(sec) {
 }
 function dhm(s) {
   s = Math.max(0, Math.round(s));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h ? `${h}h ${two(m)}m` : `${Math.max(1, m)} min`;
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sc = s % 60;
+  if (h) return `${h}h ${two(m)}m`;
+  if (m >= 1) return `${m}m ${two(sc)}s`;
+  return `${sc}s`;
 }
 function toast(msg) {
   const e = $("toast");
   e.textContent = msg;
   e.className = "show";
   clearTimeout(toast.h);
-  toast.h = setTimeout(() => e.className = "", 3500);
+  toast.h = setTimeout(() => e.className = "", 3400);
 }
 function ini(n) {
   const p = n.trim().split(/\s+/);
@@ -173,26 +429,29 @@ async function postAct(payload) {
     body: JSON.stringify(payload)
   });
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error || "Request failed");
+  if (!r.ok) throw new Error(j.error || "Action failed");
   return j;
 }
 function act(payload, msg) {
   postAct(payload).then(() => { if (msg) toast(msg); load(); }).catch(e => toast(e.message));
 }
 
-function draw() {
+function renderTick() {
+  const nowDate = new Date();
+  $("liveClock").textContent = `${two(nowDate.getHours())}:${two(nowDate.getMinutes())}:${two(nowDate.getSeconds())}`;
   if (!S) return;
+
   const now = Math.floor(Date.now() / 1000);
   const b = S.bookings || [];
-  const cur = b.find(x => x.id === S.curId) || null;
+  const cur = b.find(x => x.id === S.curId && now < x.e) || null;
   const nxt = b.find(x => x.state === 0 && x.s > now) || null;
 
   $("wd").className = S.espOnline ? "dot on" : "dot";
   $("espSt").textContent = S.espOnline ? "Desk Online" : "Desk Offline";
 
-  let st = -1, nm = "Desk is free", stt = "Available", sub = "Book online or press B1 at desk", ar = 0, ii = "--";
+  let st = -1, nm = "Desk Available", stt = "Free", sub = "Book online or press B1 on device", ar = 0, ii = "FREE";
   const qa = $("qact");
-  qa.innerHTML = "";
+  const ledG = $("ledG"), ledR = $("ledR"), ledDesc = $("ledDesc");
 
   if (cur) {
     st = cur.state;
@@ -200,36 +459,50 @@ function draw() {
     stt = NM[st];
     ii = ini(cur.name);
     ar = (now - cur.s) / (cur.e - cur.s);
-    sub = `${dhm(cur.e - now)} left`;
-    if (cur.m && cur.m > now) sub += ` · meeting ${fmtHM(cur.m)}`;
+    sub = `${dhm(cur.e - now)} left (until ${fmtHM(cur.e)})`;
+    if (st === 2 && cur.outSince) {
+      sub = `Away ${dhm(now - cur.outSince)} · Until ${fmtHM(cur.e)}`;
+    } else if (cur.m && cur.m > now) {
+      sub += ` · Meeting ${fmtHM(cur.m)}`;
+    }
 
     if (st === 0) {
-      qa.innerHTML = `<button class="pri" onclick="act({action:'checkin'},'Checked in')">Check In Now</button>`;
+      ledG.className = "bulb g-on blink"; ledR.className = "bulb r-on blink"; ledDesc.textContent = "Waiting Check-In";
+      qa.innerHTML = `<button class="btn pri" onclick="act({action:'checkin'},'Checked in!')">I'm Here (Check In)</button>`;
     } else if (st === 1) {
+      ledG.className = "bulb"; ledR.className = "bulb r-on"; ledDesc.textContent = "Red Solid (In Use)";
       qa.innerHTML = `
-        <button onclick="act({action:'hold'},'On temporary hold')">Step Out</button>
-        <button onclick="act({action:'extend'},'Extended +30m')">+30m</button>
-        <button onclick="act({action:'checkout'},'Checked out')">Check Out</button>`;
+        <button class="btn warn" onclick="act({action:'hold'},'Marked Temp Out')">Temp Out</button>
+        <button class="btn" onclick="act({action:'extend'},'Extended +30m')">+30 min</button>
+        <button class="btn bad" onclick="act({action:'checkout'},'Checked out')">Check Out</button>`;
     } else if (st === 2) {
+      ledG.className = "bulb"; ledR.className = "bulb r-on blink"; ledDesc.textContent = "Red Blink (Temp Out)";
       qa.innerHTML = `
-        <button class="pri" onclick="act({action:'back'},'Welcome back')">I'm Back</button>
-        <button onclick="act({action:'checkout'},'Checked out')">Check Out</button>`;
+        <button class="btn pri" onclick="act({action:'back'},'Welcome back!')">Back In</button>
+        <button class="btn bad" onclick="act({action:'checkout'},'Checked out')">End Session</button>`;
     }
   } else {
+    ledG.className = "bulb g-on"; ledR.className = "bulb"; ledDesc.textContent = "Green Solid (Free)";
     if (nxt) sub = `Next: ${nxt.name} at ${fmtHM(nxt.s)} (${fmtDate(nxt.s)})`;
     qa.innerHTML = `
-      <button class="pri" onclick="act({action:'walkup',mins:60},'Claimed for 1 hour')">Walk-Up 1h</button>
-      <button onclick="act({action:'walkup',mins:120},'Claimed for 2 hours')">Walk-Up 2h</button>`;
+      <button class="btn pri" onclick="act({action:'walkup',mins:60},'Claimed for 1 hour')">Quick Claim 1h</button>
+      <button class="btn" onclick="act({action:'walkup',mins:120},'Claimed for 2 hours')">Quick Claim 2h</button>`;
   }
 
-  $("hero").className = "tag s" + st;
+  $("hero").className = "pass s" + st;
   $("nm").textContent = nm;
   $("stt").textContent = stt;
   $("sub").textContent = sub;
   $("ini").textContent = ii;
   $("ar").style.strokeDashoffset = 276.5 * (1 - Math.min(1, Math.max(0, ar)));
+}
 
-  // 24-hour local timeline
+function renderLists() {
+  if (!S) return;
+  const now = Math.floor(Date.now() / 1000);
+  const b = S.bookings || [];
+
+  // 24h timeline
   const d0 = new Date();
   d0.setHours(0, 0, 0, 0);
   const day0 = Math.floor(d0.getTime() / 1000);
@@ -249,34 +522,35 @@ function draw() {
   // Bookings list
   const L = $("list");
   L.innerHTML = "";
-  if (!b.length) L.innerHTML = `<div class="sub">No bookings yet.</div>`;
+  const activeCount = b.filter(x => x.state <= 2 && x.e > now).length;
+  $("bkCount").textContent = `${activeCount} active / upcoming`;
+  if (!b.length) L.innerHTML = `<div class="sub">No bookings scheduled yet.</div>`;
   b.forEach(x => {
-    const badge = ["waiting", "present", "on hold", "ended", "no-show"][x.state];
-    const srcTag = x.source === "walkup" ? `<span class="chip">in-place</span>` : "";
+    const badge = ["waiting", "present", "temp out", "ended", "no-show"][x.state];
+    const srcTag = x.source === "device" ? `<span class="chip">on-device</span>` : "";
     const mtTag = x.m ? `<span class="chip">meet ${fmtHM(x.m)}</span>` : "";
     const row = document.createElement("div");
     row.className = "item";
     row.innerHTML = `
-      <div class="t">${fmtHM(x.s)}-${fmtHM(x.e)}<small>${fmtDate(x.s)}</small></div>
+      <div class="t">${fmtHM(x.s)}–${fmtHM(x.e)}<small>${fmtDate(x.s)}</small></div>
       <div class="n">${x.name}<span class="chip">${badge}</span>${srcTag}${mtTag}</div>
-      <button class="x" title="Remove">&times;</button>`;
+      <button class="x" title="Delete">&times;</button>`;
     row.querySelector(".x").onclick = () => {
-      if (confirm("Remove this booking?")) act({ action: "delete", id: x.id }, "Removed");
+      if (confirm("Remove this booking?")) act({ action: "delete", id: x.id }, "Booking removed");
     };
     L.appendChild(row);
   });
 
-  // Activity log
+  // Activity feed
   const g = $("log");
   g.innerHTML = "";
-  if (!S.logs || !S.logs.length) g.textContent = "No activity yet.";
+  if (!S.logs || !S.logs.length) g.textContent = "No activity recorded yet.";
   else S.logs.forEach(e => {
     const div = document.createElement("div");
     div.textContent = `${fmtLogTime(e.t)} · ${e.name} · ${e.event}`;
     g.appendChild(div);
   });
 
-  // Autocomplete names & buzzer mode
   const nl = $("nl");
   nl.innerHTML = "";
   [...new Set(b.map(x => x.name))].forEach(name => {
@@ -291,18 +565,22 @@ async function load() {
   try {
     const r = await fetch("/api/desk");
     S = await r.json();
-    draw();
+    renderTick();
+    renderLists();
   } catch (e) {
     $("wd").className = "dot";
     $("espSt").textContent = "Offline";
   }
 }
 
-$("fab").onclick = () => {
+function openBookModal() {
   const d = new Date();
   $("fd").value = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  $("fs").value = `${two(d.getHours())}:${two(d.getMinutes())}`;
   $("dlg").showModal();
-};
+}
+$("fab").onclick = openBookModal;
+$("deskBookBtn").onclick = openBookModal;
 $("cx").onclick = () => $("dlg").close();
 $("ch").onclick = e => {
   const m = e.target.getAttribute("data-m");
@@ -319,17 +597,18 @@ $("fm").onsubmit = async e => {
     $("dlg").close();
     $("fn").value = "";
     $("fq").value = "";
-    toast("Desk booked online");
+    toast("Desk booked!");
     load();
   } catch (err) {
     toast(err.message);
   }
 };
 document.querySelectorAll("input[name=bz]").forEach(r => {
-  r.onchange = () => act({ action: "buzzer", mode: Number(r.value) }, "Buzzer mode updated");
+  r.onchange = () => act({ action: "buzzer", mode: Number(r.value) }, "Buzzer mode saved");
 });
-$("tb").onclick = () => act({ action: "buzzer", test: 1 }, "Sending test beep to desk...");
+$("tb").onclick = () => act({ action: "buzzer", test: 1 }, "Sending 3 test beeps...");
 
+setInterval(renderTick, 1000);
 setInterval(load, 4000);
 load();
 </script>
