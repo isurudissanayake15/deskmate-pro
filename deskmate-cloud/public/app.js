@@ -6,9 +6,12 @@
     bookings: [],
     meetings: [],
     blocks: [],
+    pendingReminder: null,
     buzzerAlert: { pattern: 'none', nonce: 0 }
   };
   let lastBuzzerNonce = 0;
+  let lastReminderKey = '';
+  let webSoundMuted = false;
   let adminToken = sessionStorage.getItem('dm_admin_token') || '';
   let calView = 'month';
   let calCursor = getColomboTodayObj();
@@ -102,6 +105,53 @@
     el.textContent = msg;
     box.appendChild(el);
     setTimeout(() => el.remove(), 3500);
+  }
+
+  function playWebBeep(times = 2, freq = 880, durationMs = 140) {
+    if (webSoundMuted) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      for (let i = 0; i < times; i++) {
+        const startAt = ctx.currentTime + i * 0.24;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, startAt);
+        gain.gain.setValueAtTime(0.12, startAt);
+        gain.gain.exponentialRampToValueAtTime(0.001, startAt + durationMs / 1000);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(startAt);
+        osc.stop(startAt + durationMs / 1000);
+      }
+      setTimeout(() => ctx.close().catch(() => {}), times * 260 + 200);
+    } catch {
+      // Browser autoplay policy may block until user interaction
+    }
+  }
+
+  function checkPendingReminderAlert() {
+    const rem = state.pendingReminder;
+    if (!rem) return;
+    const key = `${rem.id || rem.title}_${rem.date}_${rem.time}`;
+    if (key === lastReminderKey) return;
+    lastReminderKey = key;
+
+    const lead = rem.remindBeforeMin ?? 10;
+    toast(`Reminder: "${rem.title}" at ${rem.time} (${lead}m heads-up)`, 'warn');
+    playWebBeep(2, 880, 140);
+
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(`DeskMate Reminder: ${rem.title}`, {
+          body: `Starts at ${rem.time} on ${rem.date}`
+        });
+      } catch {
+        // Ignore notification errors in restricted contexts
+      }
+    }
   }
 
   function setFeedback(id, msg, kind = 'ok') {
@@ -244,10 +294,13 @@
       if (nonce > lastBuzzerNonce && state.buzzerAlert.pattern && state.buzzerAlert.pattern !== 'none') {
         lastBuzzerNonce = nonce;
         window.DeskMateOLED.playBuzzer(state.buzzerAlert.pattern);
+        playWebBeep(2, 920, 130);
       } else if (lastBuzzerNonce === 0) {
         lastBuzzerNonce = nonce;
       }
     }
+
+    checkPendingReminderAlert();
   }
 
   function renderDaySchedule() {
@@ -597,6 +650,10 @@
     setValue('blDate', today);
     updateDurationBadge();
 
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+
     const savedTheme = localStorage.getItem('dm_theme') || 'light';
     document.documentElement.setAttribute('data-theme', savedTheme);
     syncThemeIcons(savedTheme);
@@ -734,6 +791,7 @@
       setValue('mtRemind', '10');
       setFeedback('mtFeedback', 'Meeting reminder scheduled!', 'ok');
       toast('Meeting reminder scheduled');
+      playWebBeep(1, 740, 90);
       refreshState();
     });
 
@@ -848,9 +906,11 @@
     });
 
     on('muteBuzzerBtn', 'click', () => {
-      if (!window.DeskMateOLED) return;
-      const isMuted = window.DeskMateOLED.toggleMute();
-      setText('muteBuzzerBtn', isMuted ? 'Sound: OFF' : 'Sound: ON');
+      webSoundMuted = !webSoundMuted;
+      if (window.DeskMateOLED && typeof window.DeskMateOLED.toggleMute === 'function') {
+        window.DeskMateOLED.toggleMute();
+      }
+      setText('muteBuzzerBtn', webSoundMuted ? 'Sound: OFF' : 'Sound: ON');
     });
     on('admBuzzerBtn', 'click', async () => {
       const pattern = $('admBuzzerSelect')?.value || 'short';
@@ -860,6 +920,7 @@
       });
       if (!res.ok) return toast(data.error || 'Failed to send buzzer pattern', 'err');
       if (window.DeskMateOLED) window.DeskMateOLED.playBuzzer(pattern);
+      playWebBeep(pattern === 'double' ? 2 : 1, 920, 140);
       toast(`Buzzer set: ${pattern}`);
     });
     on('admTestHealthBtn', 'click', () => loadDiagnostics('/api/health'));
