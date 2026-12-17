@@ -1,5 +1,0 @@
-{
-  "rewrites": [
-    { "source": "/api/desk", "destination": "/api/desk.js" }
-  ]
-}
