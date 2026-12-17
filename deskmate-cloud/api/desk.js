@@ -62,24 +62,41 @@ function isValidDate(str) {
 }
 
 function isValidTime(str) {
-  if (typeof str !== 'string' || !/^\d{2}:\d{2}$/.test(str)) return false;
-  const [h, m] = str.split(':').map(Number);
-  return h >= 0 && h <= 23 && m >= 0 && m <= 59;
+  if (typeof str !== 'string' || !/^\d{2}:\d{2}$/.test(str.trim())) return false;
+  const [h, m] = str.trim().split(':').map(Number);
+  return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59;
 }
 
-function toMinutes(hhmm) {
-  const [h, m] = hhmm.split(':').map(Number);
+// Safe against undefined, null, or malformed time values
+function toMinutes(hhmm, fallback = null) {
+  if (typeof hhmm !== 'string') return fallback;
+  const trimmed = hhmm.trim();
+  if (!trimmed.includes(':')) return fallback;
+  const parts = trimmed.split(':');
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isInteger(h) || !Number.isInteger(m)) return fallback;
+  if (h < 0 || h > 23 || m < 0 || m > 59) return fallback;
   return h * 60 + m;
 }
 
 function addMinutes(hhmm, delta) {
-  const total = Math.min(23 * 60 + 59, toMinutes(hhmm) + Math.max(1, Number(delta) || 30));
+  const base = toMinutes(hhmm, 0);
+  const total = Math.min(23 * 60 + 59, base + Math.max(1, Number(delta) || 30));
   const h = String(Math.floor(total / 60)).padStart(2, '0');
   const m = String(total % 60).padStart(2, '0');
   return `${h}:${m}`;
 }
 
 function overlaps(s1, e1, s2, e2) {
+  if (
+    typeof s1 !== 'number' ||
+    typeof e1 !== 'number' ||
+    typeof s2 !== 'number' ||
+    typeof e2 !== 'number'
+  ) {
+    return false;
+  }
   return s1 < e2 && s2 < e1;
 }
 
@@ -100,7 +117,9 @@ function isRedisConfigured() {
 
 async function redisCommand(command) {
   if (!isRedisConfigured()) {
-    throw new Error('Redis is not configured. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (or KV_REST_API_URL and KV_REST_API_TOKEN) in Vercel Environment Variables.');
+    throw new Error(
+      'Redis is not configured. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN (or KV_REST_API_URL and KV_REST_API_TOKEN) in Vercel Environment Variables.'
+    );
   }
   const resp = await fetch(REDIS_URL, {
     method: 'POST',
@@ -124,12 +143,12 @@ async function loadState() {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
     return {
       ...defaultState(),
-      ...parsed,
-      buzzerAlert: { ...defaultState().buzzerAlert, ...(parsed.buzzerAlert || {}) },
-      deviceInfo: { ...defaultState().deviceInfo, ...(parsed.deviceInfo || {}) },
-      bookings: Array.isArray(parsed.bookings) ? parsed.bookings : [],
-      meetings: Array.isArray(parsed.meetings) ? parsed.meetings : [],
-      blocks: Array.isArray(parsed.blocks) ? parsed.blocks : []
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+      buzzerAlert: { ...defaultState().buzzerAlert, ...((parsed && parsed.buzzerAlert) || {}) },
+      deviceInfo: { ...defaultState().deviceInfo, ...((parsed && parsed.deviceInfo) || {}) },
+      bookings: Array.isArray(parsed && parsed.bookings) ? parsed.bookings : [],
+      meetings: Array.isArray(parsed && parsed.meetings) ? parsed.meetings : [],
+      blocks: Array.isArray(parsed && parsed.blocks) ? parsed.blocks : []
     };
   } catch {
     return defaultState();
@@ -192,22 +211,36 @@ function computeSnapshot(state) {
   const clock = getLocalClock();
   const nowMin = clock.minutes;
 
-  const activeBlock = state.blocks.find(
-    (b) => (b.recurringDaily || b.date === clock.date) && overlaps(nowMin, nowMin + 1, toMinutes(b.start), toMinutes(b.end))
-  );
-  const activeMeeting = state.meetings.find((m) => {
-    if (m.date !== clock.date) return false;
+  const blocks = Array.isArray(state.blocks) ? state.blocks : [];
+  const meetings = Array.isArray(state.meetings) ? state.meetings : [];
+  const bookings = Array.isArray(state.bookings) ? state.bookings : [];
+
+  const activeBlock = blocks.find((b) => {
+    if (!b || (!b.recurringDaily && b.date !== clock.date)) return false;
+    const s = toMinutes(b.start);
+    const e = toMinutes(b.end);
+    return s !== null && e !== null && overlaps(nowMin, nowMin + 1, s, e);
+  });
+
+  const activeMeeting = meetings.find((m) => {
+    if (!m || m.date !== clock.date) return false;
     const start = toMinutes(m.time);
+    if (start === null) return false;
     const end = start + (Number(m.durationMin) || 30);
     return overlaps(nowMin, nowMin + 1, start, end);
   });
-  const activeBooking = state.bookings.find(
-    (b) => b.date === clock.date && overlaps(nowMin, nowMin + 1, toMinutes(b.start), toMinutes(b.end))
-  );
 
-  const pendingReminder = state.meetings.find((m) => {
-    if (m.date !== clock.date) return false;
+  const activeBooking = bookings.find((b) => {
+    if (!b || b.date !== clock.date) return false;
+    const s = toMinutes(b.start);
+    const e = toMinutes(b.end);
+    return s !== null && e !== null && overlaps(nowMin, nowMin + 1, s, e);
+  });
+
+  const pendingReminder = meetings.find((m) => {
+    if (!m || m.date !== clock.date) return false;
     const start = toMinutes(m.time);
+    if (start === null) return false;
     const remindAt = start - (Number(m.remindBeforeMin) || 10);
     return nowMin >= remindAt && nowMin < start;
   });
@@ -219,19 +252,19 @@ function computeSnapshot(state) {
 
   if (activeBlock) {
     effectiveStatus = 'BLOCKED';
-    statusSubtitle = activeBlock.reason || activeBlock.title;
+    statusSubtitle = activeBlock.reason || activeBlock.title || 'Blocked';
     oledLine1 = 'ADMIN BLOCK';
-    oledLine2 = activeBlock.title;
+    oledLine2 = activeBlock.title || 'Blocked';
   } else if (activeMeeting) {
     effectiveStatus = 'MEETING';
-    statusSubtitle = `${activeMeeting.title} (${activeMeeting.time})`;
+    statusSubtitle = `${activeMeeting.title || 'Meeting'} (${activeMeeting.time || ''})`;
     oledLine1 = 'IN MEETING';
-    oledLine2 = activeMeeting.title;
+    oledLine2 = activeMeeting.title || 'Meeting';
   } else if (activeBooking) {
     effectiveStatus = 'OCCUPIED';
-    statusSubtitle = `Booked by ${activeBooking.person} — ${activeBooking.title}`;
+    statusSubtitle = `Booked by ${activeBooking.person || 'User'} — ${activeBooking.title || 'Booking'}`;
     oledLine1 = 'BOOKED';
-    oledLine2 = `${activeBooking.person} ${activeBooking.start}`;
+    oledLine2 = `${activeBooking.person || ''} ${activeBooking.start || ''}`.trim();
   } else if (effectiveStatus === 'OCCUPIED') {
     oledLine1 = 'OCCUPIED';
     oledLine2 = state.currentUser || state.statusNote || 'In use';
@@ -246,18 +279,36 @@ function computeSnapshot(state) {
     oledLine2 = state.statusNote || 'Unavailable';
   }
 
-  const upcomingCandidates = [
-    ...state.blocks
-      .filter((b) => (b.recurringDaily || b.date === clock.date) && toMinutes(b.start) > nowMin)
-      .map((b) => ({ kind: 'Block', time: b.start, min: toMinutes(b.start), title: b.title })),
-    ...state.meetings
-      .filter((m) => m.date === clock.date && toMinutes(m.time) > nowMin)
-      .map((m) => ({ kind: 'Meeting', time: m.time, min: toMinutes(m.time), title: m.title })),
-    ...state.bookings
-      .filter((b) => b.date === clock.date && toMinutes(b.start) > nowMin)
-      .map((b) => ({ kind: 'Booking', time: b.start, min: toMinutes(b.start), title: `${b.person}: ${b.title}` }))
-  ].sort((a, b) => a.min - b.min);
+  const upcomingCandidates = [];
 
+  for (const b of blocks) {
+    if (!b || (!b.recurringDaily && b.date !== clock.date)) continue;
+    const min = toMinutes(b.start);
+    if (min !== null && min > nowMin) {
+      upcomingCandidates.push({ kind: 'Block', time: b.start, min, title: b.title || 'Block' });
+    }
+  }
+  for (const m of meetings) {
+    if (!m || m.date !== clock.date) continue;
+    const min = toMinutes(m.time);
+    if (min !== null && min > nowMin) {
+      upcomingCandidates.push({ kind: 'Meeting', time: m.time, min, title: m.title || 'Meeting' });
+    }
+  }
+  for (const bk of bookings) {
+    if (!bk || bk.date !== clock.date) continue;
+    const min = toMinutes(bk.start);
+    if (min !== null && min > nowMin) {
+      upcomingCandidates.push({
+        kind: 'Booking',
+        time: bk.start,
+        min,
+        title: `${bk.person || 'User'}: ${bk.title || 'Booking'}`
+      });
+    }
+  }
+
+  upcomingCandidates.sort((a, b) => a.min - b.min);
   const nextEvent = upcomingCandidates[0] || null;
   const leds = {
     green: effectiveStatus === 'FREE',
@@ -265,7 +316,7 @@ function computeSnapshot(state) {
   };
 
   const suggestedBuzzer =
-    state.buzzerAlert && state.buzzerAlert.pattern !== 'none'
+    state.buzzerAlert && state.buzzerAlert.pattern && state.buzzerAlert.pattern !== 'none'
       ? state.buzzerAlert.pattern
       : pendingReminder
         ? 'meeting'
@@ -275,8 +326,8 @@ function computeSnapshot(state) {
     clock,
     effectiveStatus,
     statusSubtitle,
-    oledLine1: oledLine1.slice(0, 20),
-    oledLine2: oledLine2.slice(0, 20),
+    oledLine1: String(oledLine1).slice(0, 20),
+    oledLine2: String(oledLine2).slice(0, 20),
     oledLine3: nextEvent ? `NEXT ${nextEvent.time} ${nextEvent.title}`.slice(0, 20) : 'NO MORE EVENTS TODAY',
     leds,
     nextEvent,
@@ -305,20 +356,34 @@ function parseRouteAndId(req) {
 function validateBookingConflict(state, date, start, end, excludeId = null) {
   const sMin = toMinutes(start);
   const eMin = toMinutes(end);
-  if (sMin >= eMin) return { status: 400, error: 'End time must be after start time.' };
-
-  const hitBlock = state.blocks.find(
-    (b) => (b.recurringDaily || b.date === date) && overlaps(sMin, eMin, toMinutes(b.start), toMinutes(b.end))
-  );
-  if (hitBlock) {
-    return { status: 409, error: `That time is blocked by Admin: "${hitBlock.title}" (${hitBlock.start}–${hitBlock.end}).` };
+  if (sMin === null || eMin === null || sMin >= eMin) {
+    return { status: 400, error: 'End time must be after start time.' };
   }
 
-  const hitBooking = state.bookings.find(
-    (b) => b.id !== excludeId && b.date === date && overlaps(sMin, eMin, toMinutes(b.start), toMinutes(b.end))
-  );
+  const hitBlock = (state.blocks || []).find((b) => {
+    if (!b || (!b.recurringDaily && b.date !== date)) return false;
+    const bs = toMinutes(b.start);
+    const be = toMinutes(b.end);
+    return bs !== null && be !== null && overlaps(sMin, eMin, bs, be);
+  });
+  if (hitBlock) {
+    return {
+      status: 409,
+      error: `That time is blocked by Admin: "${hitBlock.title}" (${hitBlock.start}–${hitBlock.end}).`
+    };
+  }
+
+  const hitBooking = (state.bookings || []).find((b) => {
+    if (!b || b.id === excludeId || b.date !== date) return false;
+    const bs = toMinutes(b.start);
+    const be = toMinutes(b.end);
+    return bs !== null && be !== null && overlaps(sMin, eMin, bs, be);
+  });
   if (hitBooking) {
-    return { status: 409, error: `Already booked by ${hitBooking.person} ("${hitBooking.title}", ${hitBooking.start}–${hitBooking.end}).` };
+    return {
+      status: 409,
+      error: `Already booked by ${hitBooking.person} ("${hitBooking.title}", ${hitBooking.start}–${hitBooking.end}).`
+    };
   }
   return null;
 }
@@ -333,7 +398,6 @@ module.exports = async function handler(req, res) {
 
   const { route, id, query } = parseRouteAndId(req);
 
-  // Health check
   if (route === 'health' || route === '') {
     let redisConnected = false;
     let redisError = null;
@@ -361,7 +425,6 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    // Admin login / logout / session verify
     if (route === 'admin-login' && req.method === 'POST') {
       if (!ADMIN_PASSWORD || !ADMIN_TOKEN_SECRET) {
         return sendJson(res, 500, {
@@ -392,11 +455,11 @@ module.exports = async function handler(req, res) {
       return sendJson(res, 503, {
         ok: false,
         configMissing: true,
-        error: 'Redis is not connected. Add UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN (or link Upstash KV) in Vercel Settings → Environment Variables and redeploy.'
+        error:
+          'Redis is not connected. Add UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN (or link Upstash KV) in Vercel Settings → Environment Variables and redeploy.'
       });
     }
 
-    // Unified public state
     if (route === 'state' && req.method === 'GET') {
       const state = await loadState();
       const snap = computeSnapshot(state);
@@ -418,7 +481,6 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // ESP32-C3 Device Sync (unchanged contract)
     if (route === 'device-sync' && (req.method === 'GET' || req.method === 'POST')) {
       if (!verifyDeviceKey(req, query)) {
         return sendJson(res, 401, { ok: false, error: 'Invalid DEVICE_API_KEY.' });
@@ -473,7 +535,6 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // Bookings (Public GET/POST; Admin required for PUT/PATCH/DELETE)
     if (route === 'bookings') {
       const state = await loadState();
       if (req.method === 'GET') return sendJson(res, 200, { ok: true, bookings: state.bookings });
@@ -504,7 +565,7 @@ module.exports = async function handler(req, res) {
           createdAt: new Date().toISOString()
         };
         state.bookings.push(item);
-        state.bookings.sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`));
+        state.bookings.sort((a, b) => `${a.date || ''} ${a.start || ''}`.localeCompare(`${b.date || ''} ${b.start || ''}`));
         await saveState(state);
         return sendJson(res, 201, { ok: true, booking: item });
       }
@@ -531,7 +592,7 @@ module.exports = async function handler(req, res) {
         if (conflict) return sendJson(res, conflict.status, { ok: false, error: conflict.error });
 
         state.bookings[idx] = { ...existing, title, person, date, start, end, notes, updatedAt: new Date().toISOString() };
-        state.bookings.sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`));
+        state.bookings.sort((a, b) => `${a.date || ''} ${a.start || ''}`.localeCompare(`${b.date || ''} ${b.start || ''}`));
         await saveState(state);
         return sendJson(res, 200, { ok: true, booking: state.bookings.find((b) => b.id === id) });
       }
@@ -547,7 +608,6 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    // Meetings & Reminders (Public GET/POST; Admin required for PUT/PATCH/DELETE)
     if (route === 'meetings') {
       const state = await loadState();
       if (req.method === 'GET') return sendJson(res, 200, { ok: true, meetings: state.meetings });
@@ -577,7 +637,7 @@ module.exports = async function handler(req, res) {
           createdAt: new Date().toISOString()
         };
         state.meetings.push(item);
-        state.meetings.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+        state.meetings.sort((a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`));
         await saveState(state);
         return sendJson(res, 201, { ok: true, meeting: item });
       }
@@ -612,7 +672,7 @@ module.exports = async function handler(req, res) {
           notes,
           updatedAt: new Date().toISOString()
         };
-        state.meetings.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+        state.meetings.sort((a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`));
         await saveState(state);
         return sendJson(res, 200, { ok: true, meeting: state.meetings.find((m) => m.id === id) });
       }
@@ -628,7 +688,6 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    // Admin Blackout Blocks
     if (route === 'admin-blocks') {
       const state = await loadState();
       if (req.method === 'GET') return sendJson(res, 200, { ok: true, blocks: state.blocks });
@@ -675,7 +734,6 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    // Admin Manual Desk Status
     if (route === 'admin-status' && req.method === 'POST') {
       if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
       const body = await readBody(req);
@@ -691,7 +749,6 @@ module.exports = async function handler(req, res) {
       return sendJson(res, 200, { ok: true, ...computeSnapshot(state) });
     }
 
-    // Admin Buzzer Pattern
     if (route === 'admin-buzzer' && req.method === 'POST') {
       if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
       const body = await readBody(req);
@@ -707,7 +764,6 @@ module.exports = async function handler(req, res) {
       return sendJson(res, 200, { ok: true, buzzerAlert: state.buzzerAlert });
     }
 
-    // Admin Bulk Clear (past or all bookings/meetings)
     if (route === 'admin-clear' && req.method === 'POST') {
       if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
       const body = await readBody(req);
