@@ -1,111 +1,37 @@
 {
   "version": 2,
-  "outputDirectory": "public",
-  "cleanUrls": true,
   "rewrites": [
-    {
-      "source": "/api/status",
-      "destination": "/api/desk?action=status"
-    },
-    {
-      "source": "/api/bookings",
-      "destination": "/api/desk?action=bookings"
-    },
-    {
-      "source": "/api/bookings/:id",
-      "destination": "/api/desk?action=booking&id=:id"
-    },
-    {
-      "source": "/api/meetings",
-      "destination": "/api/desk?action=meetings"
-    },
-    {
-      "source": "/api/meetings/:id",
-      "destination": "/api/desk?action=meeting&id=:id"
-    },
-    {
-      "source": "/api/blocks",
-      "destination": "/api/desk?action=blocks"
-    },
-    {
-      "source": "/api/blocks/:id",
-      "destination": "/api/desk?action=block&id=:id"
-    },
-    {
-      "source": "/api/employees",
-      "destination": "/api/desk?action=employees"
-    },
-    {
-      "source": "/api/employees/:id",
-      "destination": "/api/desk?action=employee&id=:id"
-    },
-    {
-      "source": "/api/attendance",
-      "destination": "/api/desk?action=attendance"
-    },
-    {
-      "source": "/api/settings",
-      "destination": "/api/desk?action=settings"
-    },
-    {
-      "source": "/api/export",
-      "destination": "/api/desk?action=export"
-    },
-    {
-      "source": "/api/import",
-      "destination": "/api/desk?action=import"
-    },
-    {
-      "source": "/api/admin/login",
-      "destination": "/api/desk?action=admin_login"
-    },
-    {
-      "source": "/api/admin/logout",
-      "destination": "/api/desk?action=admin_logout"
-    },
-    {
-      "source": "/api/admin/session",
-      "destination": "/api/desk?action=admin_session"
-    },
-    {
-      "source": "/api/device/sync",
-      "destination": "/api/desk?action=device_sync"
-    }
+    { "source": "/api/health", "destination": "/api/desk?route=health" },
+    { "source": "/api/state", "destination": "/api/desk?route=state" },
+    { "source": "/api/device/sync", "destination": "/api/desk?route=device-sync" },
+    { "source": "/api/bookings", "destination": "/api/desk?route=bookings" },
+    { "source": "/api/bookings/:id", "destination": "/api/desk?route=bookings&id=:id" },
+    { "source": "/api/meetings", "destination": "/api/desk?route=meetings" },
+    { "source": "/api/meetings/:id", "destination": "/api/desk?route=meetings&id=:id" },
+    { "source": "/api/admin/login", "destination": "/api/desk?route=admin-login" },
+    { "source": "/api/admin/logout", "destination": "/api/desk?route=admin-logout" },
+    { "source": "/api/admin/status", "destination": "/api/desk?route=admin-status" },
+    { "source": "/api/admin/blocks", "destination": "/api/desk?route=admin-blocks" },
+    { "source": "/api/admin/blocks/:id", "destination": "/api/desk?route=admin-blocks&id=:id" },
+    { "source": "/api/admin/buzzer", "destination": "/api/desk?route=admin-buzzer" },
+    { "source": "/overview", "destination": "/index.html" },
+    { "source": "/calendar", "destination": "/index.html" },
+    { "source": "/bookings", "destination": "/index.html" },
+    { "source": "/meetings", "destination": "/index.html" },
+    { "source": "/admin", "destination": "/index.html" }
   ],
   "headers": [
     {
       "source": "/api/(.*)",
       "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate, proxy-revalidate"
-        },
-        {
-          "key": "Pragma",
-          "value": "no-cache"
-        },
-        {
-          "key": "Expires",
-          "value": "0"
-        }
+        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, proxy-revalidate" },
+        { "key": "Pragma", "value": "no-cache" }
       ]
     },
     {
-      "source": "/(.*)\\.(html|js|css)",
+      "source": "/(index\\.html|styles\\.css|oled-mirror\\.js|app\\.js)",
       "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "public, max-age=0, must-revalidate"
-        }
-      ]
-    },
-    {
-      "source": "/",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "public, max-age=0, must-revalidate"
-        }
+        { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
       ]
     }
   ]
