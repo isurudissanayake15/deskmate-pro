@@ -15,6 +15,27 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // Safe listener helper — never crashes init() if an element ID is missing in index.html
+  function on(id, event, handler) {
+    const el = $(id);
+    if (!el) {
+      console.warn(`[DeskMate] Missing element #${id} in index.html`);
+      return null;
+    }
+    el.addEventListener(event, handler);
+    return el;
+  }
+
+  function setText(id, text) {
+    const el = $(id);
+    if (el) el.textContent = text;
+  }
+
+  function setValue(id, value) {
+    const el = $(id);
+    if (el) el.value = value;
+  }
+
   function esc(str) {
     return String(str ?? '')
       .replace(/&/g, '&amp;')
@@ -54,6 +75,10 @@
 
   function toast(msg, kind = 'ok') {
     const box = $('toastContainer');
+    if (!box) {
+      console.log(`[toast:${kind}]`, msg);
+      return;
+    }
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
     el.textContent = msg;
@@ -76,6 +101,7 @@
 
   function showBanner(msg) {
     const b = $('configBanner');
+    if (!b) return;
     if (!msg) {
       b.classList.add('hidden');
       b.textContent = '';
@@ -87,6 +113,7 @@
 
   function setCloudBadge(text, cls) {
     const el = $('cloudBadge');
+    if (!el) return;
     el.textContent = text;
     el.className = `chip ${cls}`;
   }
@@ -94,22 +121,32 @@
   function renderOverview() {
     const st = state.effectiveStatus || 'FREE';
     const badge = $('statusTitle');
-    badge.textContent = st;
-    badge.className = `status-badge status-${st}`;
-    $('statusSubtitle').textContent = state.statusSubtitle || 'Ready';
-    $('nextEventText').textContent = state.nextEvent
-      ? `Next: ${state.nextEvent.kind} at ${state.nextEvent.time} — ${state.nextEvent.title}`
-      : 'No upcoming events remaining today';
+    if (badge) {
+      badge.textContent = st;
+      badge.className = `status-badge status-${st}`;
+    }
+    setText('statusSubtitle', state.statusSubtitle || 'Ready');
+    setText(
+      'nextEventText',
+      state.nextEvent
+        ? `Next: ${state.nextEvent.kind} at ${state.nextEvent.time} — ${state.nextEvent.title}`
+        : 'No upcoming events remaining today'
+    );
     const dev = state.deviceInfo || {};
-    $('deviceMetaText').textContent =
-      `Device FW: ${dev.fw || '-'} | IP: ${dev.ip || '-'} | RSSI: ${dev.rssi ?? '-'} dBm`;
+    setText(
+      'deviceMetaText',
+      `Device FW: ${dev.fw || '-'} | IP: ${dev.ip || '-'} | RSSI: ${dev.rssi ?? '-'} dBm`
+    );
 
-    $('kpiBookings').textContent = String((state.bookings || []).length);
-    $('kpiMeetings').textContent = String((state.meetings || []).length);
-    $('kpiBlocks').textContent = String((state.blocks || []).length);
-    $('kpiLastSync').textContent = state.lastDeviceSync
-      ? new Date(state.lastDeviceSync).toLocaleTimeString('en-GB', { timeZone: TZ })
-      : 'Never';
+    setText('kpiBookings', String((state.bookings || []).length));
+    setText('kpiMeetings', String((state.meetings || []).length));
+    setText('kpiBlocks', String((state.blocks || []).length));
+    setText(
+      'kpiLastSync',
+      state.lastDeviceSync
+        ? new Date(state.lastDeviceSync).toLocaleTimeString('en-GB', { timeZone: TZ })
+        : 'Never'
+    );
 
     if (window.DeskMateOLED) {
       window.DeskMateOLED.update({
@@ -136,17 +173,17 @@
     const out = [];
     for (const b of state.blocks || []) {
       if (b.recurringDaily || b.date === ymd) {
-        out.push({ kind: 'block', id: b.id, start: b.start, end: b.end, label: `${b.start} ${b.title}` });
+        out.push({ kind: 'block', id: b.id, start: b.start || '', end: b.end || '', label: `${b.start || ''} ${b.title || ''}` });
       }
     }
     for (const m of state.meetings || []) {
       if (m.date === ymd) {
-        out.push({ kind: 'meeting', id: m.id, start: m.time, end: m.end || '', label: `${m.time} ${m.title}` });
+        out.push({ kind: 'meeting', id: m.id, start: m.time || '', end: m.end || '', label: `${m.time || ''} ${m.title || ''}` });
       }
     }
     for (const bk of state.bookings || []) {
       if (bk.date === ymd) {
-        out.push({ kind: 'booking', id: bk.id, start: bk.start, end: bk.end, label: `${bk.start} ${bk.person}` });
+        out.push({ kind: 'booking', id: bk.id, start: bk.start || '', end: bk.end || '', label: `${bk.start || ''} ${bk.person || ''}` });
       }
     }
     return out.sort((a, b) => a.start.localeCompare(b.start));
@@ -155,6 +192,8 @@
   function renderCalendar() {
     const container = $('calendarContainer');
     const heading = $('calHeading');
+    if (!container || !heading) return;
+
     const todayStr = getColomboDateStr();
 
     if (calView === 'month') {
@@ -238,105 +277,116 @@
         </div>`).join('')}</div>
         <div style="margin-top:0.75rem"><button class="btn btn-primary btn-sm" id="quickBookDay">Add Booking on ${esc(ymd)}</button></div>`;
     }
-    const qBtn = $('quickBookDay');
-    if (qBtn) {
-      qBtn.addEventListener('click', () => {
-        $('bkDate').value = ymd;
-        switchTab('bookings');
-      });
-    }
+    on('quickBookDay', 'click', () => {
+      setValue('bkDate', ymd);
+      switchTab('bookings');
+    });
   }
 
   function renderLists() {
     const bkList = $('bookingsList');
-    bkList.innerHTML = (state.bookings || []).length
-      ? state.bookings.map((b) => `
-        <div class="list-item">
-          <div>
-            <strong>${esc(b.title)} — ${esc(b.person)}</strong>
-            <small>${esc(b.date)} | ${esc(b.start)}–${esc(b.end)}${b.notes ? ` · ${esc(b.notes)}` : ''}</small>
-          </div>
-          <button class="btn btn-ghost btn-sm" data-del-bk="${esc(b.id)}">Delete</button>
-        </div>`).join('')
-      : '<p class="muted">No bookings scheduled yet.</p>';
+    if (bkList) {
+      bkList.innerHTML = (state.bookings || []).length
+        ? state.bookings.map((b) => `
+          <div class="list-item">
+            <div>
+              <strong>${esc(b.title)} — ${esc(b.person)}</strong>
+              <small>${esc(b.date)} | ${esc(b.start)}–${esc(b.end)}${b.notes ? ` · ${esc(b.notes)}` : ''}</small>
+            </div>
+            <button class="btn btn-ghost btn-sm" data-del-bk="${esc(b.id)}">Delete</button>
+          </div>`).join('')
+        : '<p class="muted">No bookings scheduled yet.</p>';
 
-    bkList.querySelectorAll('[data-del-bk]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const { res, data } = await apiFetch(`/api/bookings/${encodeURIComponent(btn.dataset.delBk)}`, { method: 'DELETE' });
-        if (!res.ok) return toast(data.error || 'Delete failed', 'err');
-        toast('Booking removed');
-        refreshState();
+      bkList.querySelectorAll('[data-del-bk]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const { res, data } = await apiFetch(`/api/bookings/${encodeURIComponent(btn.dataset.delBk)}`, { method: 'DELETE' });
+          if (!res.ok) return toast(data.error || 'Delete failed', 'err');
+          toast('Booking removed');
+          refreshState();
+        });
       });
-    });
+    }
 
     const mtList = $('meetingsList');
-    mtList.innerHTML = (state.meetings || []).length
-      ? state.meetings.map((m) => `
-        <div class="list-item">
-          <div>
-            <strong>${esc(m.title)}</strong>
-            <small>${esc(m.date)} | ${esc(m.time)} (${esc(m.durationMin)}m) · Remind ${esc(m.remindBeforeMin)}m prior</small>
-          </div>
-          <button class="btn btn-ghost btn-sm" data-del-mt="${esc(m.id)}">Delete</button>
-        </div>`).join('')
-      : '<p class="muted">No meeting reminders yet.</p>';
+    if (mtList) {
+      mtList.innerHTML = (state.meetings || []).length
+        ? state.meetings.map((m) => `
+          <div class="list-item">
+            <div>
+              <strong>${esc(m.title)}</strong>
+              <small>${esc(m.date)} | ${esc(m.time)} (${esc(m.durationMin)}m) · Remind ${esc(m.remindBeforeMin)}m prior</small>
+            </div>
+            <button class="btn btn-ghost btn-sm" data-del-mt="${esc(m.id)}">Delete</button>
+          </div>`).join('')
+        : '<p class="muted">No meeting reminders yet.</p>';
 
-    mtList.querySelectorAll('[data-del-mt]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const { res, data } = await apiFetch(`/api/meetings/${encodeURIComponent(btn.dataset.delMt)}`, { method: 'DELETE' });
-        if (!res.ok) return toast(data.error || 'Delete failed', 'err');
-        toast('Meeting removed');
-        refreshState();
+      mtList.querySelectorAll('[data-del-mt]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const { res, data } = await apiFetch(`/api/meetings/${encodeURIComponent(btn.dataset.delMt)}`, { method: 'DELETE' });
+          if (!res.ok) return toast(data.error || 'Delete failed', 'err');
+          toast('Meeting removed');
+          refreshState();
+        });
       });
-    });
+    }
 
     const blList = $('blocksList');
-    blList.innerHTML = (state.blocks || []).length
-      ? state.blocks.map((b) => `
-        <div class="list-item">
-          <div>
-            <strong>${esc(b.title)}</strong>
-            <small>${b.recurringDaily ? 'Daily' : esc(b.date)} | ${esc(b.start)}–${esc(b.end)}${b.reason ? ` · ${esc(b.reason)}` : ''}</small>
-          </div>
-          <button class="btn btn-ghost btn-sm" data-del-bl="${esc(b.id)}">Delete</button>
-        </div>`).join('')
-      : '<p class="muted">No admin blocks configured.</p>';
+    if (blList) {
+      blList.innerHTML = (state.blocks || []).length
+        ? state.blocks.map((b) => `
+          <div class="list-item">
+            <div>
+              <strong>${esc(b.title)}</strong>
+              <small>${b.recurringDaily ? 'Daily' : esc(b.date)} | ${esc(b.start)}–${esc(b.end)}${b.reason ? ` · ${esc(b.reason)}` : ''}</small>
+            </div>
+            <button class="btn btn-ghost btn-sm" data-del-bl="${esc(b.id)}">Delete</button>
+          </div>`).join('')
+        : '<p class="muted">No admin blocks configured.</p>';
 
-    blList.querySelectorAll('[data-del-bl]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const { res, data } = await apiFetch(`/api/admin/blocks/${encodeURIComponent(btn.dataset.delBl)}`, { method: 'DELETE' });
-        if (!res.ok) return toast(data.error || 'Admin login required', 'err');
-        toast('Block removed');
-        refreshState();
+      blList.querySelectorAll('[data-del-bl]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const { res, data } = await apiFetch(`/api/admin/blocks/${encodeURIComponent(btn.dataset.delBl)}`, { method: 'DELETE' });
+          if (!res.ok) return toast(data.error || 'Admin login required', 'err');
+          toast('Block removed');
+          refreshState();
+        });
       });
-    });
+    }
   }
 
   function syncAdminView() {
     const loggedIn = Boolean(adminToken);
-    $('adminLoginCard').classList.toggle('hidden', loggedIn);
-    $('adminDashCard').classList.toggle('hidden', !loggedIn);
+    const loginCard = $('adminLoginCard');
+    const dashCard = $('adminDashCard');
+    if (loginCard) loginCard.classList.toggle('hidden', loggedIn);
+    if (dashCard) dashCard.classList.toggle('hidden', !loggedIn);
     if (loggedIn) loadDiagnostics();
   }
 
   async function loadDiagnostics() {
     const { data } = await apiFetch('/api/health');
-    $('diagBox').textContent = JSON.stringify(data, null, 2);
+    const box = $('diagBox');
+    if (box) box.textContent = JSON.stringify(data, null, 2);
   }
 
   async function refreshState() {
-    const { res, data } = await apiFetch('/api/state');
-    if (!res.ok) {
-      setCloudBadge(data.configMissing ? 'Redis Missing' : 'Offline', 'status-err');
-      showBanner(data.error || 'Could not reach /api/state');
-      return;
+    try {
+      const { res, data } = await apiFetch('/api/state');
+      if (!res.ok) {
+        setCloudBadge(data.configMissing ? 'Redis Missing' : 'Offline', 'status-err');
+        showBanner(data.error || 'Could not reach /api/state');
+        return;
+      }
+      showBanner('');
+      setCloudBadge('Cloud Synced', 'status-ok');
+      state = data;
+      renderOverview();
+      renderCalendar();
+      renderLists();
+    } catch (err) {
+      setCloudBadge('Offline', 'status-err');
+      showBanner(`Network error: ${err.message}`);
     }
-    showBanner('');
-    setCloudBadge('Cloud Synced', 'status-ok');
-    state = data;
-    renderOverview();
-    renderCalendar();
-    renderLists();
   }
 
   function switchTab(name) {
@@ -350,23 +400,23 @@
 
   function init() {
     const today = getColomboDateStr();
-    $('bkDate').value = today;
-    $('mtDate').value = today;
-    $('blDate').value = today;
+    setValue('bkDate', today);
+    setValue('mtDate', today);
+    setValue('blDate', today);
 
     // Theme restore
     const savedTheme = localStorage.getItem('dm_theme') || 'dark';
     document.documentElement.setAttribute('data-theme', savedTheme);
-    $('themeToggle').textContent = savedTheme === 'dark' ? 'Light Mode' : 'Dark Mode';
-    $('themeToggle').addEventListener('click', () => {
+    setText('themeToggle', savedTheme === 'dark' ? 'Light Mode' : 'Dark Mode');
+    on('themeToggle', 'click', () => {
       const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
       localStorage.setItem('dm_theme', next);
-      $('themeToggle').textContent = next === 'dark' ? 'Light Mode' : 'Dark Mode';
+      setText('themeToggle', next === 'dark' ? 'Light Mode' : 'Dark Mode');
     });
 
     // Live Colombo clock
-    const tickClock = () => { $('colomboClock').textContent = `${getColomboTimeStr()} IST`; };
+    const tickClock = () => setText('colomboClock', `${getColomboTimeStr()} IST`);
     tickClock();
     setInterval(tickClock, 1000);
 
@@ -376,29 +426,33 @@
     });
 
     // OLED Controls
-    $('muteBuzzerBtn').addEventListener('click', () => {
+    on('muteBuzzerBtn', 'click', () => {
+      if (!window.DeskMateOLED) return;
       const isMuted = window.DeskMateOLED.toggleMute();
-      $('muteBuzzerBtn').textContent = isMuted ? 'Sound: OFF' : 'Sound: ON';
+      setText('muteBuzzerBtn', isMuted ? 'Sound: OFF' : 'Sound: ON');
     });
-    $('btnTestBuzzer').addEventListener('click', () => window.DeskMateOLED.playBuzzer('meeting'));
-    $('btnRefreshState').addEventListener('click', refreshState);
+    on('btnTestBuzzer', 'click', () => window.DeskMateOLED && window.DeskMateOLED.playBuzzer('meeting'));
+    on('btnRefreshState', 'click', refreshState);
 
-    $('statusButtons').querySelectorAll('[data-status]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!adminToken) {
-          toast('Sign in on the Admin Panel tab to change desk status', 'err');
-          switchTab('admin');
-          return;
-        }
-        const { res, data } = await apiFetch('/api/admin/status', {
-          method: 'POST',
-          body: JSON.stringify({ deskStatus: btn.dataset.status, statusNote: `Set to ${btn.dataset.status}` })
+    const statusBtns = $('statusButtons');
+    if (statusBtns) {
+      statusBtns.querySelectorAll('[data-status]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!adminToken) {
+            toast('Sign in on the Admin Panel tab to change desk status', 'err');
+            switchTab('admin');
+            return;
+          }
+          const { res, data } = await apiFetch('/api/admin/status', {
+            method: 'POST',
+            body: JSON.stringify({ deskStatus: btn.dataset.status, statusNote: `Set to ${btn.dataset.status}` })
+          });
+          if (!res.ok) return toast(data.error || 'Failed to update status', 'err');
+          toast(`Status set to ${btn.dataset.status}`);
+          refreshState();
         });
-        if (!res.ok) return toast(data.error || 'Failed to update status', 'err');
-        toast(`Status set to ${btn.dataset.status}`);
-        refreshState();
       });
-    });
+    }
 
     // Calendar Controls
     document.querySelectorAll('.view-btn').forEach((btn) => {
@@ -408,79 +462,85 @@
         renderCalendar();
       });
     });
-    $('calPrevBtn').addEventListener('click', () => {
+    on('calPrevBtn', 'click', () => {
       if (calView === 'month') calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() - 1, 1);
       else if (calView === 'week') calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth(), calCursor.getDate() - 7);
       else calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth(), calCursor.getDate() - 1);
       renderCalendar();
     });
-    $('calNextBtn').addEventListener('click', () => {
+    on('calNextBtn', 'click', () => {
       if (calView === 'month') calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth() + 1, 1);
       else if (calView === 'week') calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth(), calCursor.getDate() + 7);
       else calCursor = new Date(calCursor.getFullYear(), calCursor.getMonth(), calCursor.getDate() + 1);
       renderCalendar();
     });
-    $('calTodayBtn').addEventListener('click', () => {
+    on('calTodayBtn', 'click', () => {
       calCursor = getColomboTodayObj();
       renderCalendar();
     });
 
     // Forms
-    $('bookingForm').addEventListener('submit', async (e) => {
+    on('bookingForm', 'submit', async (e) => {
       e.preventDefault();
       const { res, data } = await apiFetch('/api/bookings', {
         method: 'POST',
         body: JSON.stringify({
-          title: $('bkTitle').value,
-          person: $('bkPerson').value,
-          date: $('bkDate').value,
-          start: $('bkStart').value,
-          end: $('bkEnd').value,
-          notes: $('bkNotes').value
+          title: $('bkTitle')?.value || '',
+          person: $('bkPerson')?.value || '',
+          date: $('bkDate')?.value || '',
+          start: $('bkStart')?.value || '',
+          end: $('bkEnd')?.value || '',
+          notes: $('bkNotes')?.value || ''
         })
       });
       if (!res.ok) return toast(data.error || 'Booking failed', 'err');
       e.target.reset();
-      $('bkDate').value = getColomboDateStr();
-      $('bkStart').value = '09:00';
-      $('bkEnd').value = '10:30';
+      setValue('bkDate', getColomboDateStr());
+      setValue('bkStart', '09:00');
+      setValue('bkEnd', '10:30');
       toast('Booking added');
       refreshState();
     });
 
-    $('meetingForm').addEventListener('submit', async (e) => {
+    on('meetingForm', 'submit', async (e) => {
       e.preventDefault();
       const { res, data } = await apiFetch('/api/meetings', {
         method: 'POST',
         body: JSON.stringify({
-          title: $('mtTitle').value,
-          date: $('mtDate').value,
-          time: $('mtTime').value,
-          durationMin: Number($('mtDuration').value),
-          remindBeforeMin: Number($('mtRemind').value),
-          notes: $('mtNotes').value
+          title: $('mtTitle')?.value || '',
+          date: $('mtDate')?.value || '',
+          time: $('mtTime')?.value || '',
+          durationMin: Number($('mtDuration')?.value || 30),
+          remindBeforeMin: Number($('mtRemind')?.value || 10),
+          notes: $('mtNotes')?.value || ''
         })
       });
       if (!res.ok) return toast(data.error || 'Meeting failed', 'err');
       e.target.reset();
-      $('mtDate').value = getColomboDateStr();
-      $('mtTime').value = '14:00';
-      $('mtDuration').value = '30';
-      $('mtRemind').value = '10';
+      setValue('mtDate', getColomboDateStr());
+      setValue('mtTime', '14:00');
+      setValue('mtDuration', '30');
+      setValue('mtRemind', '10');
       toast('Meeting reminder scheduled');
       refreshState();
     });
 
-    $('adminLoginForm').addEventListener('submit', async (e) => {
+    on('adminLoginForm', 'submit', async (e) => {
       e.preventDefault();
-      $('adminLoginError').classList.add('hidden');
+      const errEl = $('adminLoginError');
+      if (errEl) errEl.classList.add('hidden');
       const { res, data } = await apiFetch('/api/admin/login', {
         method: 'POST',
-        body: JSON.stringify({ username: $('adminUser').value, password: $('adminPass').value })
+        body: JSON.stringify({
+          username: $('adminUser')?.value || '',
+          password: $('adminPass')?.value || ''
+        })
       });
       if (!res.ok) {
-        $('adminLoginError').textContent = data.error || 'Login failed';
-        $('adminLoginError').classList.remove('hidden');
+        if (errEl) {
+          errEl.textContent = data.error || 'Login failed';
+          errEl.classList.remove('hidden');
+        }
         return;
       }
       adminToken = data.token;
@@ -489,43 +549,43 @@
       syncAdminView();
     });
 
-    $('adminLogoutBtn').addEventListener('click', () => {
+    on('adminLogoutBtn', 'click', () => {
       adminToken = '';
       sessionStorage.removeItem('dm_admin_token');
       syncAdminView();
       toast('Signed out');
     });
 
-    $('blockForm').addEventListener('submit', async (e) => {
+    on('blockForm', 'submit', async (e) => {
       e.preventDefault();
       const { res, data } = await apiFetch('/api/admin/blocks', {
         method: 'POST',
         body: JSON.stringify({
-          title: $('blTitle').value,
-          date: $('blDate').value,
-          start: $('blStart').value,
-          end: $('blEnd').value,
-          recurringDaily: $('blRecurring').checked,
-          reason: $('blReason').value
+          title: $('blTitle')?.value || '',
+          date: $('blDate')?.value || '',
+          start: $('blStart')?.value || '',
+          end: $('blEnd')?.value || '',
+          recurringDaily: Boolean($('blRecurring')?.checked),
+          reason: $('blReason')?.value || ''
         })
       });
       if (!res.ok) return toast(data.error || 'Failed to add block', 'err');
       e.target.reset();
-      $('blDate').value = getColomboDateStr();
-      $('blStart').value = '12:00';
-      $('blEnd').value = '13:00';
+      setValue('blDate', getColomboDateStr());
+      setValue('blStart', '12:00');
+      setValue('blEnd', '13:00');
       toast('Blackout block added');
       refreshState();
     });
 
-    $('adminStatusForm').addEventListener('submit', async (e) => {
+    on('adminStatusForm', 'submit', async (e) => {
       e.preventDefault();
       const { res, data } = await apiFetch('/api/admin/status', {
         method: 'POST',
         body: JSON.stringify({
-          deskStatus: $('admDeskStatus').value,
-          currentUser: $('admDeskUser').value,
-          statusNote: $('admDeskNote').value
+          deskStatus: $('admDeskStatus')?.value || 'FREE',
+          currentUser: $('admDeskUser')?.value || '',
+          statusNote: $('admDeskNote')?.value || ''
         })
       });
       if (!res.ok) return toast(data.error || 'Failed to update status', 'err');
@@ -533,24 +593,27 @@
       refreshState();
     });
 
-    $('admBuzzerBtn').addEventListener('click', async () => {
-      const pattern = $('admBuzzerSelect').value;
+    on('admBuzzerBtn', 'click', async () => {
+      const pattern = $('admBuzzerSelect')?.value || 'short';
       const { res, data } = await apiFetch('/api/admin/buzzer', {
         method: 'POST',
         body: JSON.stringify({ pattern })
       });
       if (!res.ok) return toast(data.error || 'Failed to send buzzer pattern', 'err');
-      window.DeskMateOLED.playBuzzer(pattern);
+      if (window.DeskMateOLED) window.DeskMateOLED.playBuzzer(pattern);
       toast(`Buzzer set: ${pattern}`);
     });
 
-    $('admTestSyncBtn').addEventListener('click', async () => {
+    on('admTestSyncBtn', 'click', async () => {
       const { data } = await apiFetch('/api/device/sync');
-      $('diagBox').textContent = JSON.stringify(data, null, 2);
+      const box = $('diagBox');
+      if (box) box.textContent = JSON.stringify(data, null, 2);
       toast('Checked /api/device/sync');
     });
 
-    window.DeskMateOLED.startLoop();
+    if (window.DeskMateOLED && typeof window.DeskMateOLED.startLoop === 'function') {
+      window.DeskMateOLED.startLoop();
+    }
     syncAdminView();
     refreshState();
     setInterval(refreshState, 5000);
