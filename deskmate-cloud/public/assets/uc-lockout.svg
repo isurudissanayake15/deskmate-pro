@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 150" fill="none">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="280" y2="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ef4444" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0.08"/>
+    </linearGradient>
+    <style>
+      .pulse { animation: p 2.8s ease-in-out infinite; transform-origin: center; }
+      @keyframes p { 0%,100% { opacity: 0.95; } 50% { opacity: 0.55; } }
+    </style>
+  </defs>
+  <rect width="280" height="150" rx="18" fill="url(#g)"/>
+  <circle cx="242" cy="28" r="46" fill="#ef4444" fill-opacity="0.12"/>
+  <circle cx="32" cy="132" r="34" fill="#f59e0b" fill-opacity="0.10"/>
+  
+  <g transform="translate(96,42)">
+    <rect x="14" y="34" width="60" height="46" rx="10" fill="#1e293b" stroke="#ef4444" stroke-width="2.5"/>
+    <path d="M27 34 V22 C27 11, 61 11, 61 22 V34" stroke="#f87171" stroke-width="5" stroke-linecap="round" fill="none"/>
+    <circle cx="44" cy="54" r="6" fill="#ef4444" class="pulse"/>
+    <rect x="41.5" y="58" width="5" height="11" rx="2" fill="#ef4444"/>
+    <path d="M-24 22 L110 78" stroke="#ef4444" stroke-opacity="0.25" stroke-width="3" stroke-dasharray="6 6"/>
+  </g>
+
+  <rect x="14" y="14" width="92" height="22" rx="11" fill="#ef4444" fill-opacity="0.20" stroke="#ef4444" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="60" y="29" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="bold" fill="#ef4444">ADMIN BLOCK</text>
+</svg>
