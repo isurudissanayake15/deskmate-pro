@@ -4,7 +4,7 @@
   "private": true,
   "description": "DeskMate PRO \u2014 Smart Office Desk Booking, Attendance, Admin Blackout & Meeting Reminder Cloud Console",
   "engines": {
-    "node": ">=26.x"
+    "node": "26.x"
   },
   "scripts": {
     "dev": "vercel dev",
