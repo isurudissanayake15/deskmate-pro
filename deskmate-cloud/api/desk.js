@@ -44,7 +44,8 @@ function defaultState() {
 }
 
 function getLocalClock(nowMs = Date.now()) {
-  const shifted = new Date(nowMs + TZ_OFFSET_MIN * 60 * 1000);
+  const safeMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const shifted = new Date(safeMs + TZ_OFFSET_MIN * 60 * 1000);
   const pad = (n) => String(n).padStart(2, '0');
   const date = `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`;
   const time = `${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`;
@@ -81,7 +82,7 @@ function toMinutes(hhmm, fallback = null) {
 
 function addMinutes(hhmm, delta) {
   const base = toMinutes(hhmm, 0);
-  const total = Math.min(23 * 60 + 59, base + Math.max(1, Number(delta) || 30));
+  const total = Math.min(23 * 60 + 59, Math.max(0, base + Math.max(1, Number(delta) || 30)));
   const h = String(Math.floor(total / 60)).padStart(2, '0');
   const m = String(total % 60).padStart(2, '0');
   return `${h}:${m}`;
@@ -169,8 +170,9 @@ function signAdminToken(username) {
 
 function verifyAdminRequest(req) {
   if (!ADMIN_TOKEN_SECRET) return false;
-  const auth = req.headers.authorization || '';
-  const match = auth.match(/^Bearer\s+(.+)$/i);
+  const headers = (req && req.headers) || {};
+  const auth = headers.authorization || headers.Authorization || '';
+  const match = String(auth).match(/^Bearer\s+(.+)$/i);
   if (!match) return false;
   const parts = match[1].trim().split('.');
   if (parts.length !== 2) return false;
@@ -187,18 +189,21 @@ function verifyAdminRequest(req) {
 
 function verifyDeviceKey(req, queryObj) {
   if (!DEVICE_API_KEY) return true;
-  const headerKey = (req.headers['x-device-api-key'] || '').trim();
-  const auth = req.headers.authorization || '';
-  const bearer = auth.match(/^Bearer\s+(.+)$/i);
-  const candidate = headerKey || (bearer ? bearer[1].trim() : '') || String(queryObj.key || '').trim();
+  const headers = (req && req.headers) || {};
+  const headerKey = String(headers['x-device-api-key'] || headers['X-Device-API-Key'] || '').trim();
+  const auth = headers.authorization || headers.Authorization || '';
+  const bearer = String(auth).match(/^Bearer\s+(.+)$/i);
+  const candidate = headerKey || (bearer ? bearer[1].trim() : '') || String((queryObj && queryObj.key) || '').trim();
   return Boolean(candidate && safeEqual(candidate, DEVICE_API_KEY));
 }
 
 async function readBody(req) {
+  if (!req) return {};
   if (req.body && typeof req.body === 'object') return req.body;
   if (typeof req.body === 'string' && req.body.trim()) {
     try { return JSON.parse(req.body); } catch { return {}; }
   }
+  if (typeof req[Symbol.asyncIterator] !== 'function') return {};
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const text = Buffer.concat(chunks).toString('utf8').trim();
@@ -345,11 +350,21 @@ function sendJson(res, status, payload) {
 }
 
 function parseRouteAndId(req) {
-  const url = new URL(req.url || '/', 'http://localhost');
-  const q = req.query || {};
-  const route = String(q.route || url.searchParams.get('route') || '').trim();
-  const id = String(q.id || url.searchParams.get('id') || '').trim();
-  return { route, id, query: Object.fromEntries(url.searchParams.entries()) };
+  const q = req && req.query && typeof req.query === 'object' ? req.query : {};
+  let searchParams = new URLSearchParams();
+  try {
+    const parsedUrl = new URL(req && req.url ? String(req.url) : '/', 'http://localhost');
+    searchParams = parsedUrl.searchParams;
+  } catch {
+    // Fallback if req.url is malformed
+  }
+  const route = String(q.route ?? searchParams.get('route') ?? '').trim();
+  const id = String(q.id ?? searchParams.get('id') ?? '').trim();
+  const query = {};
+  for (const [k, v] of searchParams.entries()) {
+    query[k] = v;
+  }
+  return { route, id, query };
 }
 
 function validateBookingConflict(state, date, start, end, excludeId = null) {
@@ -402,7 +417,7 @@ function validateBookingConflict(state, date, start, end, excludeId = null) {
 }
 
 module.exports = async function handler(req, res) {
-  if (req.method === 'OPTIONS') {
+  if (req && req.method === 'OPTIONS') {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Device-API-Key');
@@ -412,4 +427,403 @@ module.exports = async function handler(req, res) {
   const { route, id, query } = parseRouteAndId(req);
 
   if (route === 'health' || route === '') {
-    let redisConnected =
+    let redisConnected = false;
+    let redisError = null;
+    if (isRedisConfigured()) {
+      try {
+        const pong = await redisCommand(['PING']);
+        redisConnected = pong === 'PONG';
+      } catch (err) {
+        redisError = err.message;
+      }
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      service: 'deskmate-cloud',
+      version: '2.1.1',
+      redisConfigured: isRedisConfigured(),
+      redisConnected,
+      redisError,
+      adminConfigured: Boolean(ADMIN_PASSWORD && ADMIN_TOKEN_SECRET),
+      deviceApiKeyEnabled: Boolean(DEVICE_API_KEY),
+      timezone: TIMEZONE_NAME,
+      tzOffsetMinutes: TZ_OFFSET_MIN,
+      clock: getLocalClock()
+    });
+  }
+
+  try {
+    if (route === 'admin-login' && req.method === 'POST') {
+      if (!ADMIN_PASSWORD || !ADMIN_TOKEN_SECRET) {
+        return sendJson(res, 500, {
+          ok: false,
+          error: 'ADMIN_PASSWORD or ADMIN_TOKEN_SECRET is missing in Vercel Environment Variables.'
+        });
+      }
+      const body = await readBody(req);
+      const user = cleanText(body.username, 64);
+      const pass = String(body.password || '');
+      if (!safeEqual(user, ADMIN_USERNAME) || !safeEqual(pass, ADMIN_PASSWORD)) {
+        return sendJson(res, 401, { ok: false, error: 'Invalid admin username or password.' });
+      }
+      const issued = signAdminToken(user);
+      return sendJson(res, 200, { ok: true, username: user, ...issued });
+    }
+
+    if (route === 'admin-logout' && req.method === 'POST') {
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (route === 'admin-verify' && req.method === 'GET') {
+      if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Session expired.' });
+      return sendJson(res, 200, { ok: true, username: ADMIN_USERNAME });
+    }
+
+    if (!isRedisConfigured()) {
+      return sendJson(res, 503, {
+        ok: false,
+        configMissing: true,
+        error:
+          'Redis is not connected. Add UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN (or link Upstash KV) in Vercel Settings → Environment Variables and redeploy.'
+      });
+    }
+
+    if (route === 'state' && req.method === 'GET') {
+      const state = await loadState();
+      const snap = computeSnapshot(state);
+      return sendJson(res, 200, {
+        ok: true,
+        timezone: TIMEZONE_NAME,
+        tzOffsetMinutes: TZ_OFFSET_MIN,
+        ...snap,
+        deskStatus: state.deskStatus,
+        currentUser: state.currentUser,
+        statusNote: state.statusNote,
+        buzzerAlert: state.buzzerAlert,
+        lastDeviceSync: state.lastDeviceSync,
+        deviceInfo: state.deviceInfo,
+        bookings: state.bookings,
+        meetings: state.meetings,
+        blocks: state.blocks,
+        updatedAt: state.updatedAt
+      });
+    }
+
+    if (route === 'device-sync' && (req.method === 'GET' || req.method === 'POST')) {
+      if (!verifyDeviceKey(req, query)) {
+        return sendJson(res, 401, { ok: false, error: 'Invalid DEVICE_API_KEY.' });
+      }
+      const state = await loadState();
+      let dirty = false;
+
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        state.lastDeviceSync = new Date().toISOString();
+        dirty = true;
+
+        if (body.fw) state.deviceInfo.fw = cleanText(body.fw, 32);
+        if (body.ip) state.deviceInfo.ip = cleanText(body.ip, 45);
+        if (body.rssi !== undefined && body.rssi !== null) state.deviceInfo.rssi = Number(body.rssi);
+        if (body.uptimeSec !== undefined) state.deviceInfo.uptimeSec = Number(body.uptimeSec);
+        if (body.tempC !== undefined && body.tempC !== null) state.deviceInfo.tempC = Number(body.tempC);
+
+        const reqStatus = cleanText(body.status, 16).toUpperCase();
+        if (VALID_STATUSES.has(reqStatus)) {
+          state.deskStatus = reqStatus;
+          if (body.note !== undefined) state.statusNote = cleanText(body.note, 64);
+        }
+        if (body.button === 'toggle') {
+          state.deskStatus = state.deskStatus === 'FREE' ? 'OCCUPIED' : 'FREE';
+          state.statusNote = state.deskStatus === 'FREE' ? 'Available (button)' : 'Occupied (button)';
+        }
+        if (body.ackBuzzer && state.buzzerAlert.pattern !== 'none') {
+          state.buzzerAlert = { pattern: 'none', nonce: state.buzzerAlert.nonce + 1, updatedAt: new Date().toISOString() };
+        }
+      }
+
+      if (dirty) await saveState(state);
+      const snap = computeSnapshot(state);
+
+      return sendJson(res, 200, {
+        ok: true,
+        status: snap.effectiveStatus,
+        rawStatus: state.deskStatus,
+        ledGreen: snap.leds.green,
+        ledRed: snap.leds.red,
+        buzzer: snap.suggestedBuzzer,
+        buzzerNonce: state.buzzerAlert.nonce,
+        line1: snap.oledLine1,
+        line2: snap.oledLine2,
+        line3: snap.oledLine3,
+        date: snap.clock.date,
+        time: snap.clock.time,
+        epochSec: Math.floor(Date.now() / 1000),
+        tzOffsetMin: TZ_OFFSET_MIN,
+        lastSync: state.lastDeviceSync
+      });
+    }
+
+    if (route === 'bookings') {
+      const state = await loadState();
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, bookings: state.bookings });
+
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const title = cleanText(body.title, 80);
+        const person = cleanText(body.person, 50);
+        const date = cleanText(body.date, 10);
+        const start = cleanText(body.start, 5);
+        const end = cleanText(body.end, 5);
+        const notes = cleanText(body.notes, 200);
+
+        if (!title || !person || !isValidDate(date) || !isValidTime(start) || !isValidTime(end)) {
+          return sendJson(res, 400, { ok: false, error: 'Please enter your name, purpose, valid date, and start/end times.' });
+        }
+        const conflict = validateBookingConflict(state, date, start, end);
+        if (conflict) return sendJson(res, conflict.status, { ok: false, error: conflict.error });
+
+        const item = {
+          id: `bk_${crypto.randomBytes(4).toString('hex')}`,
+          title,
+          person,
+          date,
+          start,
+          end,
+          notes,
+          createdAt: new Date().toISOString()
+        };
+        state.bookings.push(item);
+        state.bookings.sort((a, b) => `${a.date || ''} ${a.start || ''}`.localeCompare(`${b.date || ''} ${b.start || ''}`));
+        await saveState(state);
+        return sendJson(res, 201, { ok: true, booking: item });
+      }
+
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin sign-in required to edit bookings.' });
+        if (!id) return sendJson(res, 400, { ok: false, error: 'Missing booking ID.' });
+        const idx = state.bookings.findIndex((b) => b.id === id);
+        if (idx === -1) return sendJson(res, 404, { ok: false, error: 'Booking not found.' });
+
+        const body = await readBody(req);
+        const existing = state.bookings[idx];
+        const title = body.title !== undefined ? cleanText(body.title, 80) : existing.title;
+        const person = body.person !== undefined ? cleanText(body.person, 50) : existing.person;
+        const date = body.date !== undefined ? cleanText(body.date, 10) : existing.date;
+        const start = body.start !== undefined ? cleanText(body.start, 5) : existing.start;
+        const end = body.end !== undefined ? cleanText(body.end, 5) : existing.end;
+        const notes = body.notes !== undefined ? cleanText(body.notes, 200) : existing.notes;
+
+        if (!title || !person || !isValidDate(date) || !isValidTime(start) || !isValidTime(end)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid booking details.' });
+        }
+        const conflict = validateBookingConflict(state, date, start, end, id);
+        if (conflict) return sendJson(res, conflict.status, { ok: false, error: conflict.error });
+
+        state.bookings[idx] = { ...existing, title, person, date, start, end, notes, updatedAt: new Date().toISOString() };
+        state.bookings.sort((a, b) => `${a.date || ''} ${a.start || ''}`.localeCompare(`${b.date || ''} ${b.start || ''}`));
+        await saveState(state);
+        return sendJson(res, 200, { ok: true, booking: state.bookings.find((b) => b.id === id) });
+      }
+
+      if (req.method === 'DELETE') {
+        if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin sign-in required to delete bookings.' });
+        if (!id) return sendJson(res, 400, { ok: false, error: 'Missing booking ID.' });
+        const before = state.bookings.length;
+        state.bookings = state.bookings.filter((b) => b.id !== id);
+        if (state.bookings.length === before) return sendJson(res, 404, { ok: false, error: 'Booking not found.' });
+        await saveState(state);
+        return sendJson(res, 200, { ok: true, deletedId: id });
+      }
+    }
+
+    if (route === 'meetings') {
+      const state = await loadState();
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, meetings: state.meetings });
+
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const title = cleanText(body.title, 80);
+        const date = cleanText(body.date, 10);
+        const time = cleanText(body.time, 5);
+        const durationMin = Math.max(5, Math.min(480, Number(body.durationMin) || 30));
+        const remindBeforeMin = Math.max(0, Math.min(120, Number(body.remindBeforeMin) || 10));
+        const notes = cleanText(body.notes, 200);
+
+        if (!title || !isValidDate(date) || !isValidTime(time)) {
+          return sendJson(res, 400, { ok: false, error: 'Please enter a meeting title, valid date, and start time.' });
+        }
+
+        const item = {
+          id: `mt_${crypto.randomBytes(4).toString('hex')}`,
+          title,
+          date,
+          time,
+          end: addMinutes(time, durationMin),
+          durationMin,
+          remindBeforeMin,
+          notes,
+          createdAt: new Date().toISOString()
+        };
+        state.meetings.push(item);
+        state.meetings.sort((a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`));
+        await saveState(state);
+        return sendJson(res, 201, { ok: true, meeting: item });
+      }
+
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin sign-in required to edit meetings.' });
+        if (!id) return sendJson(res, 400, { ok: false, error: 'Missing meeting ID.' });
+        const idx = state.meetings.findIndex((m) => m.id === id);
+        if (idx === -1) return sendJson(res, 404, { ok: false, error: 'Meeting not found.' });
+
+        const body = await readBody(req);
+        const existing = state.meetings[idx];
+        const title = body.title !== undefined ? cleanText(body.title, 80) : existing.title;
+        const date = body.date !== undefined ? cleanText(body.date, 10) : existing.date;
+        const time = body.time !== undefined ? cleanText(body.time, 5) : existing.time;
+        const durationMin = Math.max(5, Math.min(480, Number(body.durationMin ?? existing.durationMin) || 30));
+        const remindBeforeMin = Math.max(0, Math.min(120, Number(body.remindBeforeMin ?? existing.remindBeforeMin) || 10));
+        const notes = body.notes !== undefined ? cleanText(body.notes, 200) : existing.notes;
+
+        if (!title || !isValidDate(date) || !isValidTime(time)) {
+          return sendJson(res, 400, { ok: false, error: 'Invalid meeting details.' });
+        }
+
+        state.meetings[idx] = {
+          ...existing,
+          title,
+          date,
+          time,
+          end: addMinutes(time, durationMin),
+          durationMin,
+          remindBeforeMin,
+          notes,
+          updatedAt: new Date().toISOString()
+        };
+        state.meetings.sort((a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`));
+        await saveState(state);
+        return sendJson(res, 200, { ok: true, meeting: state.meetings.find((m) => m.id === id) });
+      }
+
+      if (req.method === 'DELETE') {
+        if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin sign-in required to delete meetings.' });
+        if (!id) return sendJson(res, 400, { ok: false, error: 'Missing meeting ID.' });
+        const before = state.meetings.length;
+        state.meetings = state.meetings.filter((m) => m.id !== id);
+        if (state.meetings.length === before) return sendJson(res, 404, { ok: false, error: 'Meeting not found.' });
+        await saveState(state);
+        return sendJson(res, 200, { ok: true, deletedId: id });
+      }
+    }
+
+    if (route === 'admin-blocks') {
+      const state = await loadState();
+      if (req.method === 'GET') return sendJson(res, 200, { ok: true, blocks: state.blocks });
+      if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
+
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const title = cleanText(body.title, 80);
+        const date = cleanText(body.date, 10);
+        const start = cleanText(body.start, 5);
+        const end = cleanText(body.end, 5);
+        const reason = cleanText(body.reason, 120);
+        const recurringDaily = Boolean(body.recurringDaily);
+
+        if (!title || (!recurringDaily && !isValidDate(date)) || !isValidTime(start) || !isValidTime(end)) {
+          return sendJson(res, 400, { ok: false, error: 'Fill title, start/end time, and date (unless recurring daily).' });
+        }
+        if (toMinutes(start) >= toMinutes(end)) {
+          return sendJson(res, 400, { ok: false, error: 'End time must be after start time.' });
+        }
+
+        const item = {
+          id: `bl_${crypto.randomBytes(4).toString('hex')}`,
+          title,
+          date: recurringDaily ? 'DAILY' : date,
+          start,
+          end,
+          reason,
+          recurringDaily,
+          createdAt: new Date().toISOString()
+        };
+        state.blocks.push(item);
+        await saveState(state);
+        return sendJson(res, 201, { ok: true, block: item });
+      }
+
+      if (req.method === 'DELETE') {
+        if (!id) return sendJson(res, 400, { ok: false, error: 'Missing block ID.' });
+        const before = state.blocks.length;
+        state.blocks = state.blocks.filter((b) => b.id !== id);
+        if (state.blocks.length === before) return sendJson(res, 404, { ok: false, error: 'Block not found.' });
+        await saveState(state);
+        return sendJson(res, 200, { ok: true, deletedId: id });
+      }
+    }
+
+    if (route === 'admin-status' && req.method === 'POST') {
+      if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
+      const body = await readBody(req);
+      const nextStatus = cleanText(body.deskStatus, 16).toUpperCase();
+      if (!VALID_STATUSES.has(nextStatus)) {
+        return sendJson(res, 400, { ok: false, error: 'Invalid desk status.' });
+      }
+      const state = await loadState();
+      state.deskStatus = nextStatus;
+      state.currentUser = cleanText(body.currentUser, 50);
+      state.statusNote = cleanText(body.statusNote, 64) || 'Updated by admin';
+      await saveState(state);
+      return sendJson(res, 200, { ok: true, ...computeSnapshot(state) });
+    }
+
+    if (route === 'admin-buzzer' && req.method === 'POST') {
+      if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
+      const body = await readBody(req);
+      const pattern = cleanText(body.pattern, 16).toLowerCase();
+      if (!VALID_BUZZER.has(pattern)) return sendJson(res, 400, { ok: false, error: 'Invalid buzzer pattern.' });
+      const state = await loadState();
+      state.buzzerAlert = {
+        pattern,
+        nonce: (state.buzzerAlert.nonce || 0) + 1,
+        updatedAt: new Date().toISOString()
+      };
+      await saveState(state);
+      return sendJson(res, 200, { ok: true, buzzerAlert: state.buzzerAlert });
+    }
+
+    if (route === 'admin-clear' && req.method === 'POST') {
+      if (!verifyAdminRequest(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
+      const body = await readBody(req);
+      const target = cleanText(body.target, 32);
+      const state = await loadState();
+      const today = getLocalClock().date;
+      let removed = 0;
+
+      if (target === 'past-bookings') {
+        const before = state.bookings.length;
+        state.bookings = state.bookings.filter((b) => b.date >= today);
+        removed = before - state.bookings.length;
+      } else if (target === 'all-bookings') {
+        removed = state.bookings.length;
+        state.bookings = [];
+      } else if (target === 'past-meetings') {
+        const before = state.meetings.length;
+        state.meetings = state.meetings.filter((m) => m.date >= today);
+        removed = before - state.meetings.length;
+      } else if (target === 'all-meetings') {
+        removed = state.meetings.length;
+        state.meetings = [];
+      } else {
+        return sendJson(res, 400, { ok: false, error: 'Invalid clear target.' });
+      }
+
+      await saveState(state);
+      return sendJson(res, 200, { ok: true, target, removed });
+    }
+
+    return sendJson(res, 404, { ok: false, error: `Unknown API route: ${route}` });
+  } catch (err) {
+    return sendJson(res, 500, { ok: false, error: err.message || 'Internal server error' });
+  }
+};
