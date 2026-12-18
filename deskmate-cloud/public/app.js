@@ -1,13 +1,13 @@
-/* DeskMate PRO — Header Navigation + Admin OLED Mirror + Green/Blue LEDs */
+/* DeskMate PRO — Full Client with Calendar, OLED Mirror, Green/Blue LEDs & PDF/Excel Export */
 (function () {
   'use strict';
 
   const COLOMBO_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
   const TOKEN_KEY = 'dm_admin_token_v2';
   const THEME_KEY = 'dm_theme_v2';
-  const RING_CIRC = 2 * Math.PI * 92; // 578.05
-  const OLED_CIRC = 2 * Math.PI * 13; // 81.68
-  const VALID_TABS = ['overview', 'book', 'schedule', 'admin'];
+  const RING_CIRC = 2 * Math.PI * 92;
+  const OLED_CIRC = 2 * Math.PI * 13;
+  const VALID_TABS = ['overview', 'book', 'calendar', 'schedule', 'admin'];
 
   const MOUTH_PATHS = {
     FREE:     'M51 94 C61 104, 79 104, 89 94',
@@ -55,7 +55,7 @@
     },
     MEETING: {
       label: 'Meeting Active / Alert',
-      desc: 'Green LED OFF, Blue LED steady ON. Buzzer chimes before start time.',
+      desc: 'Green LED OFF, Blue LED steady ON. Buzzer alerts at start time.',
       svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-swing">
         <path d="M24 7v4M14 31v-7a10 10 0 0 1 20 0v7l3 5H11l3-5z" stroke="#a78bfa" stroke-width="3" stroke-linejoin="round"/>
         <path d="M20 39a4 4 0 0 0 8 0" stroke="#34f596" stroke-width="3" stroke-linecap="round"/>
@@ -79,12 +79,18 @@
   let activeSubTab = 'bookings';
   let simMode = 'live';
   let editCtx = null;
+  let calViewYear = null;
+  let calViewMonth = null;
+  let selectedCalDate = null;
 
   const $ = (id) => document.getElementById(id);
 
   function safeGet(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
   function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
   function safeDel(k) { try { localStorage.removeItem(k); } catch (_) {} }
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function ymdOf(y, m, d) { return `${y}-${pad2(m + 1)}-${pad2(d)}`; }
 
   function esc(str) {
     return String(str == null ? '' : str)
@@ -95,22 +101,40 @@
       .replace(/'/g, '&#39;');
   }
 
+  function xmlEsc(str) {
+    return String(str == null ? '' : str)
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  }
+
+  function csvCell(val) {
+    const s = String(val == null ? '' : val).replace(/\r?\n/g, ' ');
+    return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
   function colomboNow() {
     const nowMs = Date.now();
     const d = new Date(nowMs + COLOMBO_OFFSET_MS);
     const y = d.getUTCFullYear();
-    const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(d.getUTCDate()).padStart(2, '0');
+    const mo = pad2(d.getUTCMonth() + 1);
+    const day = pad2(d.getUTCDate());
     const h = d.getUTCHours();
     const mi = d.getUTCMinutes();
     const s = d.getUTCSeconds();
     return {
       epochSec: Math.floor(nowMs / 1000),
+      year: y,
+      month: d.getUTCMonth(),
       date: `${y}-${mo}-${day}`,
-      hm: `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`,
-      hms: `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}:${String(s).padStart(2, '0')}`,
+      hm: `${pad2(h)}:${pad2(mi)}`,
+      hms: `${pad2(h)}:${pad2(mi)}:${pad2(s)}`,
       minutes: h * 60 + mi,
-      labelDate: d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })
+      labelDate: d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' }),
+      fullStamp: `${y}-${mo}-${day} ${pad2(h)}:${pad2(mi)}:${pad2(s)} IST`
     };
   }
 
@@ -122,7 +146,7 @@
 
   function minToHm(total) {
     const c = Math.max(0, Math.min(23 * 60 + 59, Math.round(total)));
-    return `${String(Math.floor(c / 60)).padStart(2, '0')}:${String(c % 60).padStart(2, '0')}`;
+    return `${pad2(Math.floor(c / 60))}:${pad2(c % 60)}`;
   }
 
   function ymdHmToEpoch(ymd, hm) {
@@ -138,8 +162,8 @@
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
     const s = sec % 60;
-    if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    if (h > 0) return `${h}:${pad2(m)}:${pad2(s)}`;
+    return `${pad2(m)}:${pad2(s)}`;
   }
 
   function fmtShortRing(sec) {
@@ -172,6 +196,17 @@
     return `${s}s`;
   }
 
+  function triggerDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1200);
+  }
+
   function toast(msg, isErr) {
     const host = $('toastHost');
     if (!host) return;
@@ -198,13 +233,11 @@
       safeDel(TOKEN_KEY);
       syncAdminUi();
     }
-    if (!resp.ok || data.ok === false) {
-      throw new Error(data.error || `HTTP ${resp.status}`);
-    }
+    if (!resp.ok || data.ok === false) throw new Error(data.error || `HTTP ${resp.status}`);
     return data;
   }
 
-  /* ---------- Navigation ---------- */
+  /* ---------- Navigation & Theme ---------- */
   function switchTab(tab, updateHash = true) {
     if (!VALID_TABS.includes(tab)) tab = 'overview';
     activeTab = tab;
@@ -213,8 +246,9 @@
     if (updateHash) {
       try { history.replaceState(null, '', '#' + tab); } catch (_) {}
     }
-    if (tab === 'admin') syncAdminUi();
+    if (tab === 'admin') { syncAdminUi(); updateExportPreview(); }
     if (tab === 'book') renderBookBusyList();
+    if (tab === 'calendar') renderCalendar();
     renderLive();
   }
 
@@ -225,7 +259,7 @@
     if (meta) meta.setAttribute('content', t === 'dark' ? '#0c0f10' : '#f1f5f3');
   }
 
-  /* ---------- Animated Mascot (Always-Green Eyes & Mouth) ---------- */
+  /* ---------- Animated Mascot ---------- */
   function initMascot() {
     const stage = $('heroMascot');
     const eyes = $('faceEyesGroup');
@@ -307,12 +341,11 @@
     return { now, active, next };
   }
 
-  /* ---------- Render Header, Hero Mascot & Admin OLED Mirror ---------- */
+  /* ---------- Render Hero & Admin OLED Mirror ---------- */
   function renderLive() {
     const now = colomboNow();
     if ($('liveClock')) $('liveClock').textContent = now.hms;
     if ($('liveDate')) $('liveDate').textContent = `${now.labelDate} · Colombo`;
-
     if (!state) return;
 
     const eff = String(state.effectiveStatus || state.deskStatus || 'FREE').toUpperCase();
@@ -342,7 +375,6 @@
     if ($('heroHeadline')) $('heroHeadline').textContent = headlines[eff] || eff;
     if ($('heroSubtitle')) $('heroSubtitle').textContent = subs[eff] || '';
 
-    // Session arrival/temp-out badge
     const metaRow = $('heroSessionMeta');
     if (metaRow) {
       const chips = [];
@@ -353,7 +385,6 @@
       metaRow.classList.toggle('hidden', chips.length === 0);
     }
 
-    // Countdown Ring
     let ringProg = 1;
     let ringTxt = 'OK';
     const timerWrap = $('heroTimerWrap');
@@ -377,16 +408,13 @@
       timerWrap.classList.add('hidden');
     }
 
-    const faceRing = $('faceRingProgress');
-    if (faceRing) faceRing.style.strokeDashoffset = String(RING_CIRC * (1 - ringProg));
-
+    if ($('faceRingProgress')) $('faceRingProgress').style.strokeDashoffset = String(RING_CIRC * (1 - ringProg));
     if ($('heroNextText')) {
       $('heroNextText').textContent = next
         ? `${next.date === now.date ? '' : next.date + ' '}${next.start} — ${next.title}`
         : 'No upcoming events scheduled';
     }
 
-    // Hardware Online Heartbeat
     const syncMs = state.lastDeviceSync ? (Date.now() - new Date(state.lastDeviceSync).getTime()) : Infinity;
     const online = Number.isFinite(syncMs) && syncMs < 45000;
     const pill = $('devicePill');
@@ -397,7 +425,6 @@
     if ($('devicePillText')) $('devicePillText').textContent = online ? 'Device Online' : 'Device Offline';
     if ($('kpiSyncAgo')) $('kpiSyncAgo').textContent = fmtAgo(state.lastDeviceSync);
 
-    // Render Admin OLED Mirror
     renderOledMirror(now, eff, active, ds, online, ringProg, ringTxt);
   }
 
@@ -451,24 +478,12 @@
              : waitingArrive ? 'B1:ARRIVE  B2:END?'
              : 'B1:TMP OUT  B2:END?';
 
-      if (!online) {
-        bClass += ' on blink-slow';
-        bText = 'BLINK';
-      } else if (waitingArrive) {
-        gClass += ' on blink-slow';
-        gText = 'BLINK';
-      } else if (eff === 'FREE') {
-        gClass += ' on';
-        gText = 'ON';
-      } else if (eff === 'AWAY') {
-        gClass += ' on';
-        bClass += ' on blink-fast';
-        gText = 'ON';
-        bText = 'FAST BLINK';
-      } else {
-        bClass += ' on';
-        bText = 'ON';
-      }
+      if (!online) { bClass += ' on blink-slow'; bText = 'BLINK'; }
+      else if (waitingArrive) { gClass += ' on blink-slow'; gText = 'BLINK'; }
+      else if (eff === 'FREE') { gClass += ' on'; gText = 'ON'; }
+      else if (eff === 'AWAY') { gClass += ' on'; bClass += ' on blink-fast'; gText = 'ON'; bText = 'FAST BLINK'; }
+      else { bClass += ' on'; bText = 'ON'; }
+
       $('previewModeBadge').textContent = online ? 'LIVE SYNC' : 'OFFLINE';
       $('previewModeBadge').className = online ? 'badge' : 'badge ended';
     }
@@ -493,7 +508,6 @@
     $('oledAnimLabel').textContent = info.label;
     $('oledAnimDesc').textContent = info.desc;
 
-    // Telemetry tiles
     const di = state.deviceInfo || {};
     $('hwFw').textContent = di.fw || '—';
     $('hwIp').textContent = di.ip || '—';
@@ -503,7 +517,7 @@
     $('hwLastEvent').textContent = ds.lastEnded ? `Ended ${ds.lastEnded.kind}` : (ds.lastEventId ? ds.lastEventId.slice(0, 14) : 'None');
   }
 
-  /* ---------- Render Lists & Busy Helper ---------- */
+  /* ---------- Lists ---------- */
   function buildBookingHtml(bk, now, showAdminBtns) {
     const live = bk.date === now.date && now.minutes >= toMin(bk.start) && now.minutes < toMin(bk.end);
     return `<div class="item-card${live ? ' is-live' : ''}">
@@ -599,7 +613,6 @@
     $('countMeetings').textContent = meetings.length;
     $('countBlocks').textContent = blocks.length;
 
-    // Reminder banner
     const rem = state.pendingReminder;
     if (rem) {
       $('reminderBanner').classList.remove('hidden');
@@ -608,7 +621,6 @@
       $('reminderBanner').classList.add('hidden');
     }
 
-    // Overview Today's Agenda
     const todayItems = [];
     blocks.filter((b) => b.recurringDaily || b.date === now.date).forEach((b) => todayItems.push({ t: b.start, html: buildBlockHtml(b, false) }));
     meetings.filter((m) => m.date === now.date).forEach((m) => todayItems.push({ t: m.time, html: buildMeetingHtml(m, now, false) }));
@@ -618,7 +630,6 @@
       ? todayItems.map((x) => x.html).join('')
       : `<div class="empty-state">Clear schedule today — no bookings, meetings, or blocks yet.</div>`;
 
-    // Schedule Tab Lists
     $('bookingsList').innerHTML = bookings.length
       ? bookings.map((bk) => buildBookingHtml(bk, now, isAdmin)).join('')
       : `<div class="empty-state">No desk bookings yet. Head to Book to reserve a slot.</div>`;
@@ -629,20 +640,450 @@
       ? blocks.map((b) => buildBlockHtml(b, isAdmin)).join('')
       : `<div class="empty-state">No admin time blocks configured.</div>`;
 
-    // Admin Management Lists
     if ($('admBlocksList')) $('admBlocksList').innerHTML = blocks.length ? blocks.map((b) => buildBlockHtml(b, true)).join('') : `<div class="empty-state">No blackout blocks set.</div>`;
     if ($('admBookingsList')) $('admBookingsList').innerHTML = bookings.length ? bookings.map((bk) => buildBookingHtml(bk, now, true)).join('') : `<div class="empty-state">No bookings.</div>`;
     if ($('admMeetingsList')) $('admMeetingsList').innerHTML = meetings.length ? meetings.map((mt) => buildMeetingHtml(mt, now, true)).join('') : `<div class="empty-state">No meetings.</div>`;
 
-    // Sync Admin Status Pickers
     selectedAdminStatus = state.deskStatus || 'FREE';
     document.querySelectorAll('.status-pick').forEach((btn) => btn.classList.toggle('active', btn.dataset.status === selectedAdminStatus));
     if ($('admCurrentUser') && document.activeElement !== $('admCurrentUser')) $('admCurrentUser').value = state.currentUser || '';
     if ($('admStatusNote') && document.activeElement !== $('admStatusNote')) $('admStatusNote').value = state.statusNote || '';
 
     renderBookBusyList();
+    renderCalendar();
+    updateExportPreview();
   }
 
+  /* ---------- Calendar & .ics Export ---------- */
+  function ensureCalInit() {
+    const today = colomboNow().date;
+    if (!selectedCalDate) selectedCalDate = today;
+    if (calViewYear === null || calViewMonth === null) {
+      const [y, m] = today.split('-').map(Number);
+      calViewYear = y;
+      calViewMonth = m - 1;
+    }
+  }
+
+  function shiftCalMonth(delta) {
+    ensureCalInit();
+    const dt = new Date(Date.UTC(calViewYear, calViewMonth + delta, 1));
+    calViewYear = dt.getUTCFullYear();
+    calViewMonth = dt.getUTCMonth();
+    renderCalendar();
+  }
+
+  function epochToIcsUtc(ep) {
+    return new Date(ep * 1000).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  function icsEsc(str) {
+    return String(str == null ? '' : str)
+      .replace(/\\/g, '\\\\')
+      .replace(/\r?\n/g, '\\n')
+      .replace(/;/g, '\\;')
+      .replace(/,/g, '\\,');
+  }
+
+  function exportIcs() {
+    if (!state) { toast('No schedule loaded yet', true); return; }
+    const bookings = state.bookings || [];
+    const meetings = state.meetings || [];
+    if (!bookings.length && !meetings.length) { toast('No bookings or meetings to export', true); return; }
+    const stamp = epochToIcsUtc(Math.floor(Date.now() / 1000));
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//DeskMate PRO//Portal//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:DeskMate PRO'];
+    let count = 0;
+
+    bookings.forEach((bk) => {
+      const startEp = ymdHmToEpoch(bk.date, bk.start);
+      let endEp = ymdHmToEpoch(bk.date, bk.end);
+      if (!startEp) return;
+      if (endEp <= startEp) endEp = startEp + 3600;
+      lines.push('BEGIN:VEVENT', `UID:${icsEsc(bk.id || `${bk.date}-${bk.start}-bk`)}@deskmate-pro`, `DTSTAMP:${stamp}`, `DTSTART:${epochToIcsUtc(startEp)}`, `DTEND:${epochToIcsUtc(endEp)}`, `SUMMARY:${icsEsc(`[Desk] ${bk.person ? bk.person + ' - ' : ''}${bk.title || 'Booking'}`)}`, `DESCRIPTION:${icsEsc(bk.notes || 'Desk reservation')}`, 'END:VEVENT');
+      count++;
+    });
+
+    meetings.forEach((mt) => {
+      const startEp = ymdHmToEpoch(mt.date, mt.time);
+      if (!startEp) return;
+      const durMin = Math.max(5, Number(mt.durationMin) || 30);
+      lines.push('BEGIN:VEVENT', `UID:${icsEsc(mt.id || `${mt.date}-${mt.time}-mt`)}@deskmate-pro`, `DTSTAMP:${stamp}`, `DTSTART:${epochToIcsUtc(startEp)}`, `DTEND:${epochToIcsUtc(startEp + durMin * 60)}`, `SUMMARY:${icsEsc(`[Meeting] ${mt.title || 'Meeting'}`)}`, `DESCRIPTION:${icsEsc(mt.notes || 'Scheduled meeting')}`, 'END:VEVENT');
+      count++;
+    });
+
+    lines.push('END:VCALENDAR');
+    triggerDownload(new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/calendar;charset=utf-8' }), 'deskmate-pro-schedule.ics');
+    toast(`Exported ${count} event${count === 1 ? '' : 's'} to .ics`);
+  }
+
+  function renderCalDayPanel(now) {
+    if (!$('calDayList')) return;
+    ensureCalInit();
+    const [sy, sm, sd] = selectedCalDate.split('-').map(Number);
+    const dayLabel = new Date(Date.UTC(sy, sm - 1, sd)).toLocaleDateString('en-GB', {
+      weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC'
+    });
+    if ($('calDayHeading')) $('calDayHeading').textContent = dayLabel;
+
+    const isAdmin = Boolean(adminToken);
+    const items = [];
+    ((state && state.blocks) || []).filter((b) => b.recurringDaily || b.date === selectedCalDate).forEach((b) => {
+      items.push({ t: b.start || '00:00', html: buildBlockHtml(b, isAdmin) });
+    });
+    ((state && state.meetings) || []).filter((m) => m.date === selectedCalDate).forEach((m) => {
+      items.push({ t: m.time || '00:00', html: buildMeetingHtml(m, now, isAdmin) });
+    });
+    ((state && state.bookings) || []).filter((bk) => bk.date === selectedCalDate).forEach((bk) => {
+      items.push({ t: bk.start || '00:00', html: buildBookingHtml(bk, now, isAdmin) });
+    });
+    items.sort((a, b) => a.t.localeCompare(b.t));
+
+    if ($('calDayCount')) $('calDayCount').textContent = items.length ? `${items.length} scheduled item${items.length === 1 ? '' : 's'}` : 'Open all day';
+    $('calDayList').innerHTML = items.length ? items.map((x) => x.html).join('') : `<div class="empty-state">No bookings, meetings, or blocks on ${esc(selectedCalDate)}.</div>`;
+  }
+
+  function renderCalendar() {
+    if (!$('calGrid')) return;
+    ensureCalInit();
+    const now = colomboNow();
+    const monthTitle = new Date(Date.UTC(calViewYear, calViewMonth, 1)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    if ($('calMonthLabel')) $('calMonthLabel').textContent = monthTitle;
+
+    const counts = {};
+    const bump = (date, key) => {
+      if (!date) return;
+      if (!counts[date]) counts[date] = { bk: 0, mt: 0, bl: 0 };
+      counts[date][key]++;
+    };
+    if (state) {
+      (state.bookings || []).forEach((bk) => bump(bk.date, 'bk'));
+      (state.meetings || []).forEach((m) => bump(m.date, 'mt'));
+      (state.blocks || []).forEach((b) => { if (!b.recurringDaily && b.date) bump(b.date, 'bl'); });
+    }
+
+    const firstWeekday = new Date(Date.UTC(calViewYear, calViewMonth, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(calViewYear, calViewMonth + 1, 0)).getUTCDate();
+    const totalCells = Math.ceil((firstWeekday + daysInMonth) / 7) * 7;
+
+    let html = '';
+    for (let i = 0; i < totalCells; i++) {
+      const dt = new Date(Date.UTC(calViewYear, calViewMonth, 1 + i - firstWeekday));
+      const ymd = ymdOf(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
+      const outside = dt.getUTCMonth() !== calViewMonth;
+      const c = counts[ymd];
+      const pills = [];
+      if (c) {
+        if (c.bk) pills.push(`<span class="cal-pill bk" title="${c.bk} booking(s)">${c.bk}</span>`);
+        if (c.mt) pills.push(`<span class="cal-pill mt" title="${c.mt} meeting(s)">${c.mt}</span>`);
+        if (c.bl) pills.push(`<span class="cal-pill bl" title="${c.bl} block(s)">${c.bl}</span>`);
+      }
+      html += `<button type="button" class="cal-cell${outside ? ' is-outside' : ''}${ymd === now.date ? ' is-today' : ''}${ymd === selectedCalDate ? ' is-selected' : ''}" data-cal-date="${ymd}" aria-label="${ymd}">
+        <span class="cal-num">${dt.getUTCDate()}</span>
+        ${pills.length ? `<div class="cal-dots">${pills.join('')}</div>` : ''}
+      </button>`;
+    }
+    $('calGrid').innerHTML = html;
+    renderCalDayPanel(now);
+  }
+
+  /* ---------- Admin Reports & Export (PDF / Excel / CSV) ---------- */
+  function deriveEventStatus(itemDate, startHm, endHm, endedEarly, now) {
+    if (endedEarly) return 'Ended Early';
+    const s = toMin(startHm);
+    const e = toMin(endHm);
+    if (itemDate === now.date && s >= 0 && e >= 0 && now.minutes >= s && now.minutes < e) return 'Live';
+    if (itemDate < now.date || (itemDate === now.date && e >= 0 && now.minutes >= e)) return 'Completed';
+    return 'Upcoming';
+  }
+
+  function getFilteredReportData() {
+    const now = colomboNow();
+    const scope = ($('expScope') && $('expScope').value) || 'all';
+    const from = ($('expFrom') && $('expFrom').value) || '';
+    const to = ($('expTo') && $('expTo').value) || '';
+    const inRange = (d) => {
+      if (!d) return !from && !to;
+      if (from && d < from) return false;
+      if (to && d > to) return false;
+      return true;
+    };
+
+    const rawMeetings = ((state && state.meetings) || []).slice().sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
+    const rawBookings = ((state && state.bookings) || []).slice().sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+    const rawBlocks = ((state && state.blocks) || []).slice().sort((a, b) => `${a.recurringDaily ? '0' : (a.date || '')}${a.start}`.localeCompare(`${b.recurringDaily ? '0' : (b.date || '')}${b.start}`));
+
+    const meetings = (scope === 'all' || scope === 'meetings')
+      ? rawMeetings.filter((m) => inRange(m.date)).map((m) => {
+          const s = toMin(m.time);
+          const dur = Math.max(5, Number(m.durationMin) || 30);
+          const end = m.end || (s >= 0 ? minToHm(s + dur) : '');
+          return {
+            id: m.id || '',
+            title: m.title || '',
+            date: m.date || '',
+            start: m.time || '',
+            end,
+            durationMin: dur,
+            remindBeforeMin: Number(m.remindBeforeMin ?? 10),
+            status: deriveEventStatus(m.date, m.time, end, Boolean(m.endedEarly), now),
+            notes: m.notes || ''
+          };
+        })
+      : [];
+
+    const bookings = (scope === 'all' || scope === 'bookings')
+      ? rawBookings.filter((bk) => inRange(bk.date)).map((bk) => {
+          const s = toMin(bk.start);
+          const e = toMin(bk.end);
+          const dur = (s >= 0 && e > s) ? (e - s) : 0;
+          return {
+            id: bk.id || '',
+            person: bk.person || '',
+            title: bk.title || '',
+            date: bk.date || '',
+            start: bk.start || '',
+            end: bk.end || '',
+            durationMin: dur,
+            status: deriveEventStatus(bk.date, bk.start, bk.end, Boolean(bk.endedEarly), now),
+            notes: bk.notes || ''
+          };
+        })
+      : [];
+
+    const blocks = (scope === 'all' || scope === 'blocks')
+      ? rawBlocks.filter((b) => b.recurringDaily || inRange(b.date)).map((b) => ({
+          id: b.id || '',
+          title: b.title || '',
+          type: b.recurringDaily ? 'Daily Recurring' : 'Single Date',
+          date: b.recurringDaily ? 'Every Day' : (b.date || ''),
+          start: b.start || '',
+          end: b.end || '',
+          reason: b.reason || ''
+        }))
+      : [];
+
+    const meetTotalMin = meetings.reduce((sum, m) => sum + m.durationMin, 0);
+    const bookTotalMin = bookings.reduce((sum, b) => sum + b.durationMin, 0);
+    const rangeLabel = (from || to) ? `${from || 'Start'} to ${to || 'Latest'}` : 'All Dates';
+    return { now, scope, from, to, rangeLabel, meetings, bookings, blocks, meetTotalMin, bookTotalMin };
+  }
+
+  function updateExportPreview() {
+    const badge = $('expPreviewStats');
+    if (!badge) return;
+    const d = getFilteredReportData();
+    const parts = [];
+    if (d.scope === 'all' || d.scope === 'meetings') parts.push(`${d.meetings.length} Meeting${d.meetings.length === 1 ? '' : 's'}`);
+    if (d.scope === 'all' || d.scope === 'bookings') parts.push(`${d.bookings.length} Booking${d.bookings.length === 1 ? '' : 's'}`);
+    if (d.scope === 'all' || d.scope === 'blocks') parts.push(`${d.blocks.length} Block${d.blocks.length === 1 ? '' : 's'}`);
+    badge.textContent = parts.join(' · ');
+  }
+
+  function buildPrintReportHtml(d) {
+    const logoSvg = `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="60" height="60" rx="16" fill="#0c0f10"/><rect x="8" y="8" width="48" height="48" rx="15" fill="#121617" stroke="#f8fafc" stroke-width="2.5"/><rect x="20" y="20" width="9" height="15" rx="4.5" fill="#34f596"/><rect x="35" y="20" width="9" height="15" rx="4.5" fill="#34f596"/><path d="M25 43c4.2 3.2 9.8 3.2 14 0" fill="none" stroke="#34f596" stroke-width="3.2" stroke-linecap="round"/></svg>`;
+    const di = (state && state.deviceInfo) || {};
+    const meetHrs = (d.meetTotalMin / 60).toFixed(1);
+    const bookHrs = (d.bookTotalMin / 60).toFixed(1);
+
+    const meetTable = (d.scope === 'all' || d.scope === 'meetings') ? `
+      <div class="pr-section">
+        <h2>Meetings (${d.meetings.length})</h2>
+        ${d.meetings.length ? `<table class="pr-table">
+          <thead><tr><th>Date</th><th>Time</th><th>Min</th><th>Meeting Title</th><th>Remind</th><th>Status</th><th>Notes</th></tr></thead>
+          <tbody>${d.meetings.map((m) => `<tr>
+            <td>${esc(m.date)}</td>
+            <td>${esc(m.start)}–${esc(m.end)}</td>
+            <td>${m.durationMin}</td>
+            <td><strong>${esc(m.title)}</strong></td>
+            <td>${m.remindBeforeMin}m</td>
+            <td>${esc(m.status)}</td>
+            <td>${esc(m.notes || '—')}</td>
+          </tr>`).join('')}</tbody>
+        </table>` : '<div class="pr-empty">No meetings match the selected filter.</div>'}
+      </div>` : '';
+
+    const bookTable = (d.scope === 'all' || d.scope === 'bookings') ? `
+      <div class="pr-section">
+        <h2>Desk Bookings (${d.bookings.length})</h2>
+        ${d.bookings.length ? `<table class="pr-table">
+          <thead><tr><th>Date</th><th>Time</th><th>Min</th><th>Person</th><th>Title</th><th>Status</th><th>Notes</th></tr></thead>
+          <tbody>${d.bookings.map((b) => `<tr>
+            <td>${esc(b.date)}</td>
+            <td>${esc(b.start)}–${esc(b.end)}</td>
+            <td>${b.durationMin}</td>
+            <td><strong>${esc(b.person)}</strong></td>
+            <td>${esc(b.title)}</td>
+            <td>${esc(b.status)}</td>
+            <td>${esc(b.notes || '—')}</td>
+          </tr>`).join('')}</tbody>
+        </table>` : '<div class="pr-empty">No desk bookings match the selected filter.</div>'}
+      </div>` : '';
+
+    const blockTable = (d.scope === 'all' || d.scope === 'blocks') ? `
+      <div class="pr-section">
+        <h2>Admin Blackout Blocks (${d.blocks.length})</h2>
+        ${d.blocks.length ? `<table class="pr-table">
+          <thead><tr><th>Type</th><th>Date</th><th>Time</th><th>Title</th><th>Reason</th></tr></thead>
+          <tbody>${d.blocks.map((b) => `<tr>
+            <td>${esc(b.type)}</td>
+            <td>${esc(b.date)}</td>
+            <td>${esc(b.start)}–${esc(b.end)}</td>
+            <td><strong>${esc(b.title)}</strong></td>
+            <td>${esc(b.reason || '—')}</td>
+          </tr>`).join('')}</tbody>
+        </table>` : '<div class="pr-empty">No time blocks match the selected filter.</div>'}
+      </div>` : '';
+
+    return `
+      <div class="pr-header">
+        <div class="pr-brand">
+          ${logoSvg}
+          <div>
+            <h1 class="pr-title">DeskMate PRO — Schedule Report</h1>
+            <p class="pr-sub">Meetings, Desk Reservations &amp; Blackout Summary</p>
+          </div>
+        </div>
+        <div class="pr-meta">
+          <div><strong>Range:</strong> ${esc(d.rangeLabel)}</div>
+          <div><strong>Generated:</strong> ${esc(d.now.fullStamp)}</div>
+          <div><strong>Desk Status:</strong> ${esc((state && state.effectiveStatus) || 'FREE')}</div>
+        </div>
+      </div>
+
+      <div class="pr-kpis">
+        <div class="pr-kpi"><span>Meetings</span><strong>${d.meetings.length}</strong></div>
+        <div class="pr-kpi"><span>Meeting Hours</span><strong>${meetHrs} h</strong></div>
+        <div class="pr-kpi"><span>Bookings</span><strong>${d.bookings.length}</strong></div>
+        <div class="pr-kpi"><span>Booking Hours</span><strong>${bookHrs} h</strong></div>
+        <div class="pr-kpi"><span>Time Blocks</span><strong>${d.blocks.length}</strong></div>
+      </div>
+
+      ${meetTable}
+      ${bookTable}
+      ${blockTable}
+
+      <div class="pr-footer">
+        <span>DeskMate PRO Admin Report · ESP32-C3 FW: ${esc(di.fw || 'N/A')} · IP: ${esc(di.ip || 'N/A')}</span>
+        <span>Timezone: Asia/Colombo (UTC+5:30)</span>
+      </div>`;
+  }
+
+  function printAdminPdf() {
+    if (!adminToken) { toast('Admin sign-in required', true); return; }
+    if (!state) { toast('Data not loaded yet', true); return; }
+    const root = $('printReportRoot');
+    if (!root) return;
+    const d = getFilteredReportData();
+    root.innerHTML = buildPrintReportHtml(d);
+    document.body.classList.add('printing-admin-report');
+    setTimeout(() => window.print(), 60);
+  }
+
+  function buildXmlSheet(sheetName, colWidths, headers, rows) {
+    const cleanName = String(sheetName).replace(/[\\/?*[\]:]/g, '').slice(0, 31) || 'Sheet';
+    const colsXml = colWidths.map((w) => `<Column ss:Width="${w}"/>`).join('');
+    const headXml = `<Row ss:Height="22">${headers.map((h) => `<Cell ss:StyleID="Header"><Data ss:Type="String">${xmlEsc(h)}</Data></Cell>`).join('')}</Row>`;
+    const bodyXml = rows.map((row) => `<Row>${row.map((val) => {
+      const isNum = typeof val === 'number' && Number.isFinite(val);
+      return `<Cell ss:StyleID="Cell"><Data ss:Type="${isNum ? 'Number' : 'String'}">${xmlEsc(val)}</Data></Cell>`;
+    }).join('')}</Row>`).join('');
+    return `<Worksheet ss:Name="${xmlEsc(cleanName)}"><Table>${colsXml}${headXml}${bodyXml}</Table></Worksheet>`;
+  }
+
+  function exportExcelWorkbook() {
+    if (!adminToken) { toast('Admin sign-in required', true); return; }
+    if (!state) { toast('Data not loaded yet', true); return; }
+    const d = getFilteredReportData();
+    const di = state.deviceInfo || {};
+
+    const summaryRows = [
+      ['Report', 'DeskMate PRO Schedule & Meeting Report'],
+      ['Generated (Asia/Colombo)', d.now.fullStamp],
+      ['Date Filter', d.rangeLabel],
+      ['Scope', d.scope.toUpperCase()],
+      ['Current Desk Status', state.effectiveStatus || state.deskStatus || 'FREE'],
+      ['Total Meetings', d.meetings.length],
+      ['Total Meeting Hours', Number((d.meetTotalMin / 60).toFixed(2))],
+      ['Total Desk Bookings', d.bookings.length],
+      ['Total Booking Hours', Number((d.bookTotalMin / 60).toFixed(2))],
+      ['Total Time Blocks', d.blocks.length],
+      ['ESP32-C3 Firmware', di.fw || 'N/A'],
+      ['ESP32-C3 IP', di.ip || 'N/A'],
+      ['Last Hardware Sync', state.lastDeviceSync || 'Never']
+    ];
+
+    const sheets = [buildXmlSheet('Summary', [200, 300], ['Metric', 'Value'], summaryRows)];
+    if (d.scope === 'all' || d.scope === 'meetings') {
+      sheets.push(buildXmlSheet(
+        'Meetings',
+        [100, 88, 60, 60, 68, 190, 82, 92, 220],
+        ['ID', 'Date', 'Start', 'End', 'Dur (min)', 'Title', 'Remind (min)', 'Status', 'Notes'],
+        d.meetings.map((m) => [m.id, m.date, m.start, m.end, m.durationMin, m.title, m.remindBeforeMin, m.status, m.notes])
+      ));
+    }
+    if (d.scope === 'all' || d.scope === 'bookings') {
+      sheets.push(buildXmlSheet(
+        'Bookings',
+        [100, 88, 60, 60, 68, 130, 180, 92, 220],
+        ['ID', 'Date', 'Start', 'End', 'Dur (min)', 'Person', 'Title', 'Status', 'Notes'],
+        d.bookings.map((b) => [b.id, b.date, b.start, b.end, b.durationMin, b.person, b.title, b.status, b.notes])
+      ));
+    }
+    if (d.scope === 'all' || d.scope === 'blocks') {
+      sheets.push(buildXmlSheet(
+        'Time Blocks',
+        [100, 110, 92, 60, 60, 180, 220],
+        ['ID', 'Type', 'Date', 'Start', 'End', 'Title', 'Reason'],
+        d.blocks.map((b) => [b.id, b.type, b.date, b.start, b.end, b.title, b.reason])
+      ));
+    }
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" xmlns:x="urn:schemas-microsoft-com:office:excel">
+ <Styles>
+  <Style ss:ID="Default" ss:Name="Normal"><Font ss:FontName="Calibri" ss:Size="10"/></Style>
+  <Style ss:ID="Header">
+   <Font ss:Bold="1" ss:Color="#34F596" ss:FontName="Calibri" ss:Size="10"/>
+   <Interior ss:Color="#0C0F10" ss:Pattern="Solid"/>
+   <Alignment ss:Vertical="Center"/>
+   <Borders><Border ss:Color="#34F596" ss:LineStyle="Continuous" ss:Position="Bottom" ss:Weight="1"/></Borders>
+  </Style>
+  <Style ss:ID="Cell">
+   <Font ss:Color="#0F172A" ss:FontName="Calibri" ss:Size="10"/>
+   <Alignment ss:Vertical="Center" ss:WrapText="1"/>
+   <Borders>
+    <Border ss:Color="#E2E8F0" ss:LineStyle="Continuous" ss:Position="Bottom" ss:Weight="1"/>
+    <Border ss:Color="#E2E8F0" ss:LineStyle="Continuous" ss:Position="Right" ss:Weight="1"/>
+   </Borders>
+  </Style>
+ </Styles>
+ ${sheets.join('\n')}
+</Workbook>`;
+
+    const filename = `deskmate-pro-report-${d.now.date}.xls`;
+    triggerDownload(new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8' }), filename);
+    toast(`Downloaded ${filename}`);
+  }
+
+  function exportCsvFile() {
+    if (!adminToken) { toast('Admin sign-in required', true); return; }
+    if (!state) { toast('Data not loaded yet', true); return; }
+    const d = getFilteredReportData();
+    const rows = [['Type', 'Date', 'Start', 'End', 'DurationMin', 'PersonOrRule', 'Title', 'RemindBeforeMin', 'Status', 'Notes']];
+
+    d.meetings.forEach((m) => rows.push(['Meeting', m.date, m.start, m.end, m.durationMin, '', m.title, m.remindBeforeMin, m.status, m.notes]));
+    d.bookings.forEach((b) => rows.push(['Booking', b.date, b.start, b.end, b.durationMin, b.person, b.title, '', b.status, b.notes]));
+    d.blocks.forEach((b) => rows.push(['Time Block', b.date, b.start, b.end, '', b.type, b.title, '', 'Active', b.reason]));
+
+    if (rows.length === 1) { toast('No records match this filter', true); return; }
+    const csvText = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+    const filename = `deskmate-pro-report-${d.now.date}.csv`;
+    triggerDownload(new Blob([csvText], { type: 'text/csv;charset=utf-8' }), filename);
+    toast(`Downloaded ${filename}`);
+  }
+
+  /* ---------- Admin Sync, Fetch & Edit Modal ---------- */
   function syncAdminUi() {
     const logged = Boolean(adminToken);
     if ($('adminNavBadge')) $('adminNavBadge').textContent = logged ? 'Admin ✓' : 'Admin';
@@ -694,10 +1135,11 @@
 
   /* ---------- Event Wiring ---------- */
   function bindEvents() {
-    // Primary Header Navigation
-    document.querySelectorAll('.nav-tab').forEach((btn) => {
-      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    window.addEventListener('afterprint', () => {
+      document.body.classList.remove('printing-admin-report');
     });
+
+    document.querySelectorAll('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
     document.querySelector('.brand').addEventListener('click', () => switchTab('overview'));
     document.querySelector('.brand').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab('overview'); }
@@ -706,14 +1148,12 @@
     $('goMeetingBtn').addEventListener('click', () => { switchTab('book'); $('mtTitle').focus(); });
     $('goScheduleBtn').addEventListener('click', () => switchTab('schedule'));
 
-    // Theme & Refresh
     $('themeToggle').addEventListener('click', () => {
       applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
     });
     $('overviewRefreshBtn').addEventListener('click', () => refreshState(false));
     $('scheduleRefreshBtn').addEventListener('click', () => refreshState(false));
 
-    // Schedule Sub-tabs
     document.querySelectorAll('.subtab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeSubTab = btn.dataset.subtab;
@@ -722,10 +1162,9 @@
       });
     });
 
-    // Quick Duration Pills + Busy Date Watcher
-    document.querySelectorAll('.dur-pill').forEach((btn) => {
+    document.querySelectorAll('.dur-pill[data-mins]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.dur-pill').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.dur-pill[data-mins]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         const mins = Number(btn.dataset.mins) || 60;
         const s = toMin($('bkStart').value);
@@ -734,92 +1173,87 @@
     });
     $('bkDate').addEventListener('change', renderBookBusyList);
 
-    // Book Desk Form
+    // Calendar Controls
+    $('calPrevBtn').addEventListener('click', () => shiftCalMonth(-1));
+    $('calNextBtn').addEventListener('click', () => shiftCalMonth(1));
+    $('calTodayBtn').addEventListener('click', () => {
+      const today = colomboNow().date;
+      const [y, m] = today.split('-').map(Number);
+      calViewYear = y; calViewMonth = m - 1; selectedCalDate = today;
+      renderCalendar();
+    });
+    $('calExportIcsBtn').addEventListener('click', exportIcs);
+    $('calGrid').addEventListener('click', (e) => {
+      const cell = e.target.closest('[data-cal-date]');
+      if (!cell) return;
+      const ymd = cell.dataset.calDate;
+      const [y, m] = ymd.split('-').map(Number);
+      selectedCalDate = ymd; calViewYear = y; calViewMonth = m - 1;
+      renderCalendar();
+    });
+    $('calBookDayBtn').addEventListener('click', () => {
+      ensureCalInit();
+      $('bkDate').value = selectedCalDate;
+      switchTab('book');
+      $('bkPerson').focus();
+    });
+    $('calMeetingDayBtn').addEventListener('click', () => {
+      ensureCalInit();
+      $('mtDate').value = selectedCalDate;
+      $('bkDate').value = selectedCalDate;
+      switchTab('book');
+      $('mtTitle').focus();
+    });
+
+    // Forms
     $('bookingForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const btn = $('bkSubmitBtn');
-      btn.disabled = true;
+      const btn = $('bkSubmitBtn'); btn.disabled = true;
       try {
         await api('/api/bookings', {
           method: 'POST',
-          body: {
-            person: $('bkPerson').value.trim(),
-            title: $('bkTitle').value.trim(),
-            date: $('bkDate').value,
-            start: $('bkStart').value,
-            end: $('bkEnd').value,
-            notes: $('bkNotes').value.trim()
-          }
+          body: { person: $('bkPerson').value.trim(), title: $('bkTitle').value.trim(), date: $('bkDate').value, start: $('bkStart').value, end: $('bkEnd').value, notes: $('bkNotes').value.trim() }
         });
         toast('Desk slot booked!');
-        $('bkTitle').value = '';
-        $('bkNotes').value = '';
+        $('bkTitle').value = ''; $('bkNotes').value = '';
         await refreshState(true);
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false;
-      }
+      } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
     });
 
-    // Schedule Meeting Form
     $('meetingForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const btn = $('mtSubmitBtn');
-      btn.disabled = true;
+      const btn = $('mtSubmitBtn'); btn.disabled = true;
       try {
         await api('/api/meetings', {
           method: 'POST',
-          body: {
-            title: $('mtTitle').value.trim(),
-            date: $('mtDate').value,
-            time: $('mtTime').value,
-            durationMin: Number($('mtDuration').value) || 30,
-            remindBeforeMin: Number($('mtRemind').value) || 10,
-            notes: $('mtNotes').value.trim()
-          }
+          body: { title: $('mtTitle').value.trim(), date: $('mtDate').value, time: $('mtTime').value, durationMin: Number($('mtDuration').value) || 30, remindBeforeMin: Number($('mtRemind').value) || 10, notes: $('mtNotes').value.trim() }
         });
         toast('Meeting reminder added!');
-        $('mtTitle').value = '';
-        $('mtNotes').value = '';
+        $('mtTitle').value = ''; $('mtNotes').value = '';
         await refreshState(true);
-      } catch (err) {
-        toast(err.message, true);
-      } finally {
-        btn.disabled = false;
-      }
+      } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
     });
 
-    // Admin Login / Logout
+    // Admin Auth
     $('adminLoginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       $('adminLoginErr').classList.add('hidden');
       try {
-        const res = await api('/api/admin/login', {
-          method: 'POST',
-          body: { username: $('adminUser').value.trim(), password: $('adminPass').value }
-        });
-        adminToken = res.token;
-        safeSet(TOKEN_KEY, adminToken);
-        $('adminPass').value = '';
-        syncAdminUi();
-        renderLive();
-        toast('Signed in — Live OLED Display unlocked');
+        const res = await api('/api/admin/login', { method: 'POST', body: { username: $('adminUser').value.trim(), password: $('adminPass').value } });
+        adminToken = res.token; safeSet(TOKEN_KEY, adminToken); $('adminPass').value = '';
+        syncAdminUi(); renderLive();
+        toast('Signed in — Admin Controls unlocked');
       } catch (err) {
         $('adminLoginErr').textContent = err.message;
         $('adminLoginErr').classList.remove('hidden');
       }
     });
-
     $('adminLogoutBtn').addEventListener('click', () => {
-      adminToken = '';
-      safeDel(TOKEN_KEY);
-      simMode = 'live';
-      syncAdminUi();
-      toast('Signed out');
+      adminToken = ''; safeDel(TOKEN_KEY); simMode = 'live';
+      syncAdminUi(); toast('Signed out');
     });
 
-    // OLED Display Mirror Scenario Preview Buttons
+    // OLED Mirror & Remote Controls
     document.querySelectorAll('.sim-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         simMode = btn.dataset.sim;
@@ -828,7 +1262,6 @@
       });
     });
 
-    // Remote B1 / B2 Hardware Actions
     document.querySelectorAll('.session-act').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const action = btn.dataset.action;
@@ -838,13 +1271,10 @@
           document.querySelectorAll('.sim-btn').forEach((b) => b.classList.toggle('active', b.dataset.sim === 'live'));
           toast(`Action sent: ${action.replace('_', ' ')}`);
           await refreshState(true);
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       });
     });
 
-    // Status Override
     document.querySelectorAll('.status-pick').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedAdminStatus = btn.dataset.status;
@@ -853,49 +1283,64 @@
     });
     $('admSaveStatusBtn').addEventListener('click', async () => {
       try {
-        await api('/api/admin/status', {
-          method: 'POST',
-          auth: true,
-          body: {
-            deskStatus: selectedAdminStatus,
-            currentUser: $('admCurrentUser').value.trim(),
-            statusNote: $('admStatusNote').value.trim()
-          }
-        });
+        await api('/api/admin/status', { method: 'POST', auth: true, body: { deskStatus: selectedAdminStatus, currentUser: $('admCurrentUser').value.trim(), statusNote: $('admStatusNote').value.trim() } });
         toast(`Status updated to ${selectedAdminStatus}`);
         await refreshState(true);
-      } catch (err) {
-        toast(err.message, true);
-      }
+      } catch (err) { toast(err.message, true); }
     });
 
-    // Buzzer Alerts
     document.querySelectorAll('.buzz-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
           await api('/api/admin/buzzer', { method: 'POST', auth: true, body: { pattern: btn.dataset.pattern } });
           toast(`Buzzer alert queued: ${btn.dataset.pattern}`);
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       });
     });
 
-    // Health Check Diagnostics
     $('healthCheckBtn').addEventListener('click', async () => {
       const out = $('healthOutput');
-      out.classList.remove('hidden');
-      out.textContent = 'Checking /api/health...';
+      out.classList.remove('hidden'); out.textContent = 'Checking /api/health...';
       try {
         const res = await fetch('/api/health?_t=' + Date.now(), { cache: 'no-store' });
-        const json = await res.json();
-        out.textContent = JSON.stringify(json, null, 2);
-      } catch (err) {
-        out.textContent = 'Error: ' + err.message;
-      }
+        out.textContent = JSON.stringify(await res.json(), null, 2);
+      } catch (err) { out.textContent = 'Error: ' + err.message; }
     });
 
-    // Blackout Blocks Form
+    // Reports & Export Events
+    const clearPresetActive = () => {
+      ['expPresetAll', 'expPresetToday', 'expPresetMonth', 'expClearDates'].forEach((id) => {
+        if ($(id)) $(id).classList.remove('active');
+      });
+    };
+    ['expScope', 'expFrom', 'expTo'].forEach((id) => {
+      if ($(id)) $(id).addEventListener('change', () => { clearPresetActive(); updateExportPreview(); });
+    });
+    $('expPresetAll').addEventListener('click', () => {
+      $('expFrom').value = ''; $('expTo').value = '';
+      clearPresetActive(); $('expPresetAll').classList.add('active'); updateExportPreview();
+    });
+    $('expClearDates').addEventListener('click', () => {
+      $('expFrom').value = ''; $('expTo').value = '';
+      clearPresetActive(); $('expPresetAll').classList.add('active'); updateExportPreview();
+    });
+    $('expPresetToday').addEventListener('click', () => {
+      const today = colomboNow().date;
+      $('expFrom').value = today; $('expTo').value = today;
+      clearPresetActive(); $('expPresetToday').classList.add('active'); updateExportPreview();
+    });
+    $('expPresetMonth').addEventListener('click', () => {
+      const now = colomboNow();
+      const lastDay = new Date(Date.UTC(now.year, now.month + 1, 0)).getUTCDate();
+      $('expFrom').value = ymdOf(now.year, now.month, 1);
+      $('expTo').value = ymdOf(now.year, now.month, lastDay);
+      clearPresetActive(); $('expPresetMonth').classList.add('active'); updateExportPreview();
+    });
+    $('expPrintPdfBtn').addEventListener('click', printAdminPdf);
+    $('expExcelBtn').addEventListener('click', exportExcelWorkbook);
+    $('expCsvBtn').addEventListener('click', exportCsvFile);
+
+    // Blackout Blocks
     $('blRecurring').addEventListener('change', () => {
       $('blDateWrap').style.opacity = $('blRecurring').checked ? '0.4' : '1';
       $('blDate').disabled = $('blRecurring').checked;
@@ -904,27 +1349,16 @@
       e.preventDefault();
       try {
         await api('/api/admin/blocks', {
-          method: 'POST',
-          auth: true,
-          body: {
-            title: $('blTitle').value.trim(),
-            reason: $('blReason').value.trim(),
-            recurringDaily: $('blRecurring').checked,
-            date: $('blDate').value,
-            start: $('blStart').value,
-            end: $('blEnd').value
-          }
+          method: 'POST', auth: true,
+          body: { title: $('blTitle').value.trim(), reason: $('blReason').value.trim(), recurringDaily: $('blRecurring').checked, date: $('blDate').value, start: $('blStart').value, end: $('blEnd').value }
         });
-        $('blTitle').value = '';
-        $('blReason').value = '';
+        $('blTitle').value = ''; $('blReason').value = '';
         toast('Time block added');
         await refreshState(true);
-      } catch (err) {
-        toast(err.message, true);
-      }
+      } catch (err) { toast(err.message, true); }
     });
 
-    // Edit Modal Controls
+    // Edit Modal & Delete Delegation
     $('editCloseBtn').addEventListener('click', () => $('editModal').classList.add('hidden'));
     $('editCancelBtn').addEventListener('click', () => $('editModal').classList.add('hidden'));
     document.querySelectorAll('.modal-backdrop').forEach((bd) => {
@@ -934,7 +1368,6 @@
     document.body.addEventListener('click', async (e) => {
       const editBtn = e.target.closest('[data-edit]');
       if (editBtn) { openEdit(editBtn.dataset.edit, editBtn.dataset.id); return; }
-
       const delBtn = e.target.closest('[data-del]');
       if (delBtn) {
         const kind = delBtn.dataset.del;
@@ -949,9 +1382,7 @@
           await api(url, { method: 'DELETE', auth: true });
           toast(`${kind} deleted`);
           await refreshState(true);
-        } catch (err) {
-          toast(err.message, true);
-        }
+        } catch (err) { toast(err.message, true); }
       }
     });
 
@@ -971,9 +1402,7 @@
         $('editModal').classList.add('hidden');
         toast('Changes saved');
         await refreshState(true);
-      } catch (err) {
-        toast(err.message, true);
-      }
+      } catch (err) { toast(err.message, true); }
     });
   }
 
