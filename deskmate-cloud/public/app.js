@@ -19,6 +19,7 @@
   };
   let lastFetchOk = false;
   let lastFetchError = '';
+  let serverClockOffsetMs = 0;
   let lastBuzzerNonce = 0;
   let lastReminderKey = '';
   let webSoundMuted = false;
@@ -124,8 +125,9 @@
   }
 
   function getColomboClock() {
-    const date = getColomboDateStr();
-    const fullTime = getColomboTimeStr();
+    const now = new Date(Date.now() + serverClockOffsetMs);
+    const date = getColomboDateStr(now);
+    const fullTime = getColomboTimeStr(now);
     const time = fullTime.slice(0, 5);
     return { date, time, fullTime, minutes: toMinutes(time, 0) };
   }
@@ -278,7 +280,7 @@
     else if (activeBooking) effectiveStatus = 'OCCUPIED';
     else isManualOverride = rawDeskStatus !== 'FREE';
 
-    // Upcoming items for TODAY strictly starting after nowMin
+    // Upcoming items for TODAY strictly starting after nowMin (used for hero hint & OLED line 3)
     const todayUpcoming = [];
     for (const b of blocks) {
       if ((b.recurringDaily || b.date === today) && b.startMin > nowMin) {
@@ -287,8 +289,7 @@
           start: b.start,
           end: b.end,
           startMin: b.startMin,
-          title: b.title || 'Blocked',
-          detail: b.title || 'Blocked'
+          title: b.title || 'Blocked'
         });
       }
     }
@@ -299,8 +300,7 @@
           start: m.time,
           end: m.end,
           startMin: m.startMin,
-          title: m.title || 'Meeting',
-          detail: m.title || 'Meeting'
+          title: m.title || 'Meeting'
         });
       }
     }
@@ -311,63 +311,32 @@
           start: bk.start,
           end: bk.end,
           startMin: bk.startMin,
-          title: `${bk.person || 'Guest'} — ${bk.title || 'Booking'}`,
-          detail: `${bk.person || 'Guest'}: ${bk.title || 'Booking'}`
+          title: `${bk.person || 'Guest'} — ${bk.title || 'Booking'}`
         });
       }
     }
     todayUpcoming.sort((a, b) => a.startMin - b.startMin);
 
-    // Future upcoming meetings (excluding active & ended)
+    // Future upcoming meetings & bookings (sorted numerically by time)
     const upcomingMeetings = meetings
       .filter((m) => m.date > today || (m.date === today && m.startMin > nowMin))
-      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+      .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
+
+    const upcomingBookings = bookings
+      .filter((bk) => bk.date > today || (bk.date === today && bk.startMin > nowMin))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 
     // Today's bookings split
     const todayBookings = bookings.filter((bk) => bk.date === today);
     const todayBookingsRemaining = todayBookings.filter((bk) => bk.endMin > nowMin);
     const todayBookingsEnded = todayBookings.filter((bk) => bk.endMin <= nowMin);
 
-    // Relevant/active block rules (recurring or future or still open today)
+    // Relevant/active block rules (recurring, future, or still open today)
     const activeBlockRulesCount = blocks.filter(
       (b) => b.recurringDaily || b.date > today || (b.date === today && b.endMin > nowMin)
     ).length;
 
-    // Earliest future-day event if nothing left today
-    let futureNext = null;
-    if (!todayUpcoming.length) {
-      const futureList = [];
-      for (const b of blocks) {
-        if (b.date && b.date > today && !b.recurringDaily) {
-          futureList.push({ date: b.date, kind: 'Block', start: b.start, title: b.title || 'Blocked' });
-        }
-      }
-      for (const m of meetings) {
-        if (m.date > today) {
-          futureList.push({ date: m.date, kind: 'Meeting', start: m.time, title: m.title || 'Meeting' });
-        }
-      }
-      for (const bk of bookings) {
-        if (bk.date > today) {
-          futureList.push({
-            date: bk.date,
-            kind: 'Booking',
-            start: bk.start,
-            title: `${bk.person || 'Guest'} — ${bk.title || 'Booking'}`
-          });
-        }
-      }
-      futureList.sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`));
-      if (futureList.length) {
-        const first = futureList[0];
-        futureNext = {
-          ...first,
-          dayLabel: first.date === tomorrow ? 'Tomorrow' : formatShortDate(first.date)
-        };
-      }
-    }
-
-    // Build zero-repetition Hero Pill + Subtitle + Next Chip
+    // Zero-repetition Hero Pill + Subtitle
     const pillLabels = {
       FREE: 'Available Now',
       OCCUPIED: 'Desk Occupied',
@@ -406,17 +375,6 @@
         : 'Currently in use — check calendar for open gaps.';
     }
 
-    // Hero "Next" pill: pick first upcoming event NOT already duplicated in heroSub
-    const nextDistinct = todayUpcoming.find((ev) => !heroSub.includes(ev.title)) || todayUpcoming[0] || null;
-    let heroNextText = 'All clear for the rest of today';
-    if (nextDistinct) {
-      const eta = formatDurationMins(nextDistinct.startMin - nowMin);
-      const windowStr = nextDistinct.end ? ` (${nextDistinct.start}–${nextDistinct.end})` : ` (${nextDistinct.start})`;
-      heroNextText = `Up next in ${eta} · ${nextDistinct.kind}: ${nextDistinct.title}${windowStr}`;
-    } else if (futureNext) {
-      heroNextText = `Next: ${futureNext.dayLabel} ${futureNext.start} · ${futureNext.title}`;
-    }
-
     // KPI Card 1: Today's Bookings
     let kpiBookingsText = '0';
     if (todayBookings.length > 0) {
@@ -427,27 +385,36 @@
       }
     }
 
-    // KPI Card 2: Next Meeting (never show stale past meetings or duplicate active meeting title)
-    let kpiMeetingText = 'None upcoming';
+    // KPI Card 2: Next Meeting (falls back to next upcoming booking instead of "None upcoming")
+    let kpiMeetingLabel = 'Next Meeting';
+    let kpiMeetingText = 'All clear';
     if (activeMeeting) {
+      kpiMeetingLabel = 'Active Meeting';
       kpiMeetingText = `Live · ends ${activeMeeting.end}`;
     } else if (upcomingMeetings.length > 0) {
       const nm = upcomingMeetings[0];
-      if (nm.date === today) {
-        kpiMeetingText = `${nm.time} · ${nm.title}`;
-      } else {
-        const dayLabel = nm.date === tomorrow ? 'Tmrw' : formatShortDate(nm.date);
-        kpiMeetingText = `${dayLabel} ${nm.time} · ${nm.title}`;
-      }
+      const dayLabel =
+        nm.date === today ? '' : nm.date === tomorrow ? 'Tmrw ' : `${formatShortDate(nm.date)} `;
+      kpiMeetingLabel = 'Next Meeting';
+      kpiMeetingText = `${dayLabel}${nm.time} · ${nm.title}`;
+    } else if (upcomingBookings.length > 0) {
+      const nb = upcomingBookings[0];
+      const dayLabel =
+        nb.date === today ? '' : nb.date === tomorrow ? 'Tmrw ' : `${formatShortDate(nb.date)} `;
+      const nbLabel =
+        nb.person && nb.title ? `${nb.person} — ${nb.title}` : nb.person || nb.title || 'Booking';
+      kpiMeetingLabel = 'Next Upcoming';
+      kpiMeetingText = `${dayLabel}${nb.start} · ${nbLabel}`;
     }
 
-    // KPI Card 3: Admin Blocks (clarify manual locks so BLOCKED + 0 never contradicts)
+    // KPI Card 3: Admin Blocks
     const kpiBlocksText =
       activeBlockRulesCount === 0 && effectiveStatus === 'BLOCKED' && isManualOverride
         ? 'Manual lock'
         : String(activeBlockRulesCount);
 
-    // OLED Lines stay tight (max 20 chars) and informative
+    // OLED preview lines (max 20 chars)
+    const nextDistinct = todayUpcoming.find((ev) => !heroSub.includes(ev.title)) || todayUpcoming[0] || null;
     let oledLine1 = data.oledLine1 || effectiveStatus;
     let oledLine2 = data.oledLine2 || heroSub;
     let oledLine3 = nextDistinct
@@ -473,8 +440,8 @@
       effectiveStatus,
       heroPillText,
       heroSub,
-      heroNextText,
       kpiBookingsText,
+      kpiMeetingLabel,
       kpiMeetingText,
       kpiBlocksText,
       pendingReminder,
@@ -493,7 +460,6 @@
     const isPastDay = ymd < clock.date;
     if (isPastDay) return [];
 
-    // Round current time up to next 15-minute mark for clean walk-up suggestions
     const roundedNow = Math.ceil(clock.minutes / 15) * 15;
     const startBound = isToday ? Math.max(WORKDAY_START_MIN, roundedNow) : WORKDAY_START_MIN;
     const endBound = WORKDAY_END_MIN;
@@ -584,6 +550,13 @@
       ? `${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`
       : path;
     const res = await fetch(url, { cache: 'no-store', ...options, headers });
+    const dateHdr = res.headers.get('date');
+    if (dateHdr) {
+      const serverMs = new Date(dateHdr).getTime();
+      if (Number.isFinite(serverMs) && serverMs > 0) {
+        serverClockOffsetMs = serverMs - Date.now();
+      }
+    }
     const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     if (res.status === 401 && adminToken && path.startsWith('/api/admin/')) {
       adminToken = '';
@@ -626,13 +599,15 @@
     const rawSync = data && data.lastDeviceSync;
     const lastSyncMs = rawSync ? new Date(rawSync).getTime() : 0;
     const validMs = Number.isFinite(lastSyncMs) && lastSyncMs > 0;
-    const ageMs = validMs ? Math.max(0, Date.now() - lastSyncMs) : Infinity;
+    const approxNow = Date.now() + serverClockOffsetMs;
+    const ageMs = validMs ? Math.max(0, approxNow - lastSyncMs) : Infinity;
     const isOnline = validMs && ageMs < DEVICE_ONLINE_WINDOW_MS;
 
     const info = (data && data.deviceInfo) || {};
-    const extra = info.ip && info.ip !== '-'
-      ? ` · IP ${info.ip}${info.rssi != null ? ` · RSSI ${info.rssi} dBm` : ''}`
-      : '';
+    const extra =
+      info.ip && info.ip !== '-'
+        ? ` · IP ${info.ip}${info.rssi != null ? ` · RSSI ${info.rssi} dBm` : ''}`
+        : '';
 
     if (isOnline) {
       setCloudBadge(
@@ -724,10 +699,27 @@
     if (pill) pill.className = `live-pill ${st}`;
     setText('heroStatusText', view.heroPillText);
     setText('heroStatusSub', view.heroSub);
-    setText('heroNextEvent', view.heroNextText);
+
+    // Hide the "Up next..." pill inside the hero banner
+    const heroNextEl = $('heroNextEvent');
+    if (heroNextEl) {
+      heroNextEl.textContent = '';
+      heroNextEl.classList.add('hidden');
+      heroNextEl.style.display = 'none';
+    }
 
     setText('statTodayCount', view.kpiBookingsText);
-    setText('statNextMeeting', view.kpiMeetingText);
+
+    // Update middle card label + value ("Next Meeting" / "Active Meeting" / "Next Upcoming")
+    const nextMeetingEl = $('statNextMeeting');
+    if (nextMeetingEl) {
+      nextMeetingEl.textContent = view.kpiMeetingText;
+      const labelEl = nextMeetingEl.previousElementSibling;
+      if (labelEl && /next|upcoming|active/i.test(labelEl.textContent || '')) {
+        labelEl.textContent = view.kpiMeetingLabel;
+      }
+    }
+
     setText('statBlocksCount', view.kpiBlocksText);
 
     setText('admKpiBookings', String((state.bookings || []).length));
@@ -736,7 +728,6 @@
 
     updateDeviceBadgeFromState(state);
 
-    // Subtle dynamic tab title
     const titleState = view.pendingReminder
       ? 'Reminder Soon'
       : st === 'FREE'
@@ -956,11 +947,11 @@
 
     const activeOrUpcoming = normalized
       .filter((m) => m.date > clock.date || (m.date === clock.date && m.endMin > clock.minutes))
-      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+      .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 
     const ended = normalized
       .filter((m) => m.date < clock.date || (m.date === clock.date && m.endMin <= clock.minutes))
-      .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+      .sort((a, b) => b.date.localeCompare(a.date) || b.startMin - a.startMin);
 
     const renderRow = (m, isEnded) => {
       const phase = eventPhaseBadge(
@@ -1054,7 +1045,7 @@
       const clock = getColomboClock();
       const rows = (state.meetings || [])
         .map(normalizeMeeting)
-        .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+        .sort((a, b) => b.date.localeCompare(a.date) || b.startMin - a.startMin);
 
       mtWrap.innerHTML = rows.length
         ? rows
@@ -1249,7 +1240,7 @@
       syncThemeIcons(next);
     });
 
-    const tickClock = () => setText('colomboClock', `${getColomboTimeStr().slice(0, 5)} IST`);
+    const tickClock = () => setText('colomboClock', `${getColomboClock().time} IST`);
     tickClock();
     setInterval(tickClock, 1000);
 
