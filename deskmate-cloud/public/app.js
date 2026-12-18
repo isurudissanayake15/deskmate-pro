@@ -1,4 +1,5 @@
-/* DeskMate PRO — Full Client with Calendar, OLED Mirror, Green/Blue LEDs & PDF/Excel Export */
+/* DeskMate PRO — Unified Spot Booking + Optional Editable Reminder,
+   Calendar (.ics VALARM), OLED Mirror, Green/Blue LEDs & PDF/Excel Export */
 (function () {
   'use strict';
 
@@ -35,8 +36,8 @@
       </svg>`
     },
     OCCUPIED: {
-      label: 'Checked In / Occupied',
-      desc: 'Green LED OFF, Blue LED steady ON. Active countdown ring shown on OLED.',
+      label: 'Spot Active / In Desk',
+      desc: 'Green LED OFF, Blue LED steady ON. Automatically frees up when slot finishes.',
       svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-pulse">
         <rect x="8" y="12" width="32" height="20" rx="4" stroke="#2f8dff" stroke-width="3"/>
         <path d="M18 38h12M24 32v6" stroke="#2f8dff" stroke-width="3" stroke-linecap="round"/>
@@ -45,7 +46,7 @@
     },
     AWAY: {
       label: 'Temporarily Out',
-      desc: 'Green LED ON, Blue LED fast blink. Press B1 upon return to resume slot.',
+      desc: 'Green LED ON, Blue LED fast blink. Press B1 upon return to resume spot.',
       svg: `<svg viewBox="0 0 48 48" fill="none">
         <path d="M19 14c0-3 3-3 3-6" stroke="#fbbf24" stroke-width="2.6" stroke-linecap="round" class="anim-steam"/>
         <path d="M27 14c0-3 3-3 3-6" stroke="#fbbf24" stroke-width="2.6" stroke-linecap="round" class="anim-steam d2"/>
@@ -54,8 +55,8 @@
       </svg>`
     },
     MEETING: {
-      label: 'Meeting Active / Alert',
-      desc: 'Green LED OFF, Blue LED steady ON. Buzzer alerts at start time.',
+      label: 'Reminder Spot Active / Alert',
+      desc: 'Green LED OFF, Blue LED steady ON. Reminder buzzer alert active for this slot.',
       svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-swing">
         <path d="M24 7v4M14 31v-7a10 10 0 0 1 20 0v7l3 5H11l3-5z" stroke="#a78bfa" stroke-width="3" stroke-linejoin="round"/>
         <path d="M20 39a4 4 0 0 0 8 0" stroke="#34f596" stroke-width="3" stroke-linecap="round"/>
@@ -76,12 +77,17 @@
   let adminToken = safeGet(TOKEN_KEY) || '';
   let selectedAdminStatus = 'FREE';
   let activeTab = 'overview';
-  let activeSubTab = 'bookings';
+  let activeSubTab = 'spots';
+  let spotFilter = 'all';
+  let selectedDurMin = 60;
   let simMode = 'live';
   let editCtx = null;
   let calViewYear = null;
   let calViewMonth = null;
   let selectedCalDate = null;
+  let currentBannerKey = '';
+  const dismissedReminders = new Set();
+  const soundedReminders = new Set();
 
   const $ = (id) => document.getElementById(id);
 
@@ -196,6 +202,106 @@
     return `${s}s`;
   }
 
+  function fmtRemindAlertClock(startHm, remindMin) {
+    const s = toMin(startHm);
+    if (s < 0) return '—';
+    const r = Math.max(0, Math.min(120, Math.round(Number(remindMin) || 0)));
+    if (r === 0) return `${startHm} (exact start time)`;
+    const diff = s - r;
+    if (diff < 0) {
+      const prev = ((diff % 1440) + 1440) % 1440;
+      return `${minToHm(prev)} (previous day, ${r}m before)`;
+    }
+    return `${minToHm(diff)} (${r}m before ${startHm})`;
+  }
+
+  function packMeetingNotes(person, notes) {
+    const p = String(person || '').replace(/\|/g, ' ').trim();
+    const n = String(notes || '').trim();
+    if (p && n) return `By: ${p} | ${n}`;
+    if (p) return `By: ${p}`;
+    return n;
+  }
+
+  function parseMeetingPersonNotes(mt) {
+    const raw = String((mt && mt.notes) || '');
+    const match = raw.match(/^By:\s*([^|]+?)(?:\s*\|\s*(.*))?$/);
+    if (match) return { person: match[1].trim(), notes: (match[2] || '').trim() };
+    return { person: '', notes: raw.trim() };
+  }
+
+  /* Normalized unified spots list (combines regular spots + reminder spots seamlessly) */
+  function getUnifiedSpots(st = state) {
+    if (!st) return [];
+    const list = [];
+
+    (st.bookings || []).forEach((bk) => {
+      const s = toMin(bk.start);
+      const e = toMin(bk.end);
+      list.push({
+        kind: 'booking',
+        id: bk.id,
+        hasReminder: false,
+        remindBeforeMin: 0,
+        person: bk.person || '',
+        title: bk.title || 'Desk Spot',
+        date: bk.date || '',
+        start: bk.start || '',
+        end: bk.end || '',
+        durationMin: (s >= 0 && e > s) ? (e - s) : 0,
+        notes: bk.notes || '',
+        endedEarly: Boolean(bk.endedEarly)
+      });
+    });
+
+    (st.meetings || []).forEach((mt) => {
+      const s = toMin(mt.time);
+      const dur = Math.max(5, Number(mt.durationMin) || 30);
+      const end = mt.end || (s >= 0 ? minToHm(s + dur) : '');
+      const parsed = parseMeetingPersonNotes(mt);
+      list.push({
+        kind: 'meeting',
+        id: mt.id,
+        hasReminder: true,
+        remindBeforeMin: Math.max(0, Math.min(120, Number(mt.remindBeforeMin ?? 10))),
+        person: parsed.person,
+        title: mt.title || 'Desk Spot',
+        date: mt.date || '',
+        start: mt.time || '',
+        end,
+        durationMin: dur,
+        notes: parsed.notes,
+        endedEarly: Boolean(mt.endedEarly)
+      });
+    });
+
+    list.sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+    return list;
+  }
+
+  function playSoftChime() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const now = ctx.currentTime;
+      [660, 880].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + i * 0.16);
+        gain.gain.setValueAtTime(0.001, now + i * 0.16);
+        gain.gain.exponentialRampToValueAtTime(0.07, now + i * 0.16 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.16 + 0.24);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.16);
+        osc.stop(now + i * 0.16 + 0.26);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 700);
+    } catch (_) {}
+  }
+
   function triggerDownload(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -247,7 +353,7 @@
       try { history.replaceState(null, '', '#' + tab); } catch (_) {}
     }
     if (tab === 'admin') { syncAdminUi(); updateExportPreview(); }
-    if (tab === 'book') renderBookBusyList();
+    if (tab === 'book') { renderBookBusyList(); updateRemindPreview(); }
     if (tab === 'calendar') renderCalendar();
     renderLive();
   }
@@ -291,40 +397,63 @@
     }, { passive: true });
   }
 
+  function setReminderToggleUI(enabled) {
+    if ($('spRemindToggle')) $('spRemindToggle').checked = Boolean(enabled);
+    if ($('spRemindOptions')) $('spRemindOptions').classList.toggle('hidden', !enabled);
+    const box = document.querySelector('.remind-box');
+    if (box) box.classList.toggle('is-on', Boolean(enabled));
+    if ($('spSubmitBtn')) $('spSubmitBtn').textContent = enabled ? 'Book Spot + Set Reminder' : 'Book Desk Spot';
+    updateRemindPreview();
+  }
+
+  function syncRemPills(val) {
+    document.querySelectorAll('.rem-pill').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.rem) === Number(val));
+    });
+  }
+
+  function updateRemindPreview() {
+    if (!$('spRemindPreview') || !$('spStart') || !$('spRemindMin')) return;
+    $('spRemindPreview').textContent = fmtRemindAlertClock($('spStart').value, $('spRemindMin').value);
+  }
+
   function seedFormDefaults() {
     const now = colomboNow();
     const startMin = Math.min(23 * 60, Math.ceil((now.minutes + 1) / 5) * 5);
-    if ($('bkDate')) $('bkDate').value = now.date;
-    if ($('bkStart')) $('bkStart').value = minToHm(startMin);
-    if ($('bkEnd')) $('bkEnd').value = minToHm(Math.min(23 * 60 + 59, startMin + 60));
-    if ($('mtDate')) $('mtDate').value = now.date;
-    if ($('mtTime')) $('mtTime').value = minToHm(Math.min(23 * 60 + 50, startMin + 30));
+    if ($('spDate')) $('spDate').value = now.date;
+    if ($('spStart')) $('spStart').value = minToHm(startMin);
+    if ($('spEnd')) $('spEnd').value = minToHm(Math.min(23 * 60 + 59, startMin + selectedDurMin));
     if ($('blDate')) $('blDate').value = now.date;
+    setReminderToggleUI(false);
+    updateRemindPreview();
   }
 
   function computeLive(st) {
     const now = colomboNow();
-    const bookings = Array.isArray(st.bookings) ? st.bookings : [];
-    const meetings = Array.isArray(st.meetings) ? st.meetings.map((m) => {
-      const s = toMin(m.time);
-      const dur = Math.max(5, Number(m.durationMin) || 30);
-      const end = m.end || minToHm(s + dur);
-      return Object.assign({}, m, { startMin: s, endMin: toMin(end), end });
-    }) : [];
+    const spots = getUnifiedSpots(st).filter((sp) => !sp.endedEarly);
     const blocks = Array.isArray(st.blocks) ? st.blocks : [];
 
     const activeBlock = blocks.find((b) => (b.recurringDaily || b.date === now.date) && now.minutes >= toMin(b.start) && now.minutes < toMin(b.end));
-    const activeMeeting = meetings.find((m) => m.date === now.date && now.minutes >= m.startMin && now.minutes < m.endMin);
-    const activeBooking = bookings.find((bk) => bk.date === now.date && now.minutes >= toMin(bk.start) && now.minutes < toMin(bk.end));
+    const activeReminder = spots.find((sp) => sp.hasReminder && sp.date === now.date && now.minutes >= toMin(sp.start) && now.minutes < toMin(sp.end));
+    const activeSpot = spots.find((sp) => !sp.hasReminder && sp.date === now.date && now.minutes >= toMin(sp.start) && now.minutes < toMin(sp.end));
 
     const upcoming = [];
-    for (const m of meetings) {
-      const sEp = ymdHmToEpoch(m.date, m.time);
-      if (sEp > now.epochSec) upcoming.push({ kind: 'meeting', title: m.title, start: m.time, end: m.end, date: m.date, startEp: sEp, endEp: ymdHmToEpoch(m.date, m.end) });
-    }
-    for (const bk of bookings) {
-      const sEp = ymdHmToEpoch(bk.date, bk.start);
-      if (sEp > now.epochSec) upcoming.push({ kind: 'booking', title: `${bk.person || ''} — ${bk.title || ''}`.trim(), start: bk.start, end: bk.end, date: bk.date, startEp: sEp, endEp: ymdHmToEpoch(bk.date, bk.end) });
+    for (const sp of spots) {
+      const sEp = ymdHmToEpoch(sp.date, sp.start);
+      if (sEp > now.epochSec) {
+        const display = sp.person && sp.person !== sp.title ? `${sp.person} — ${sp.title}` : sp.title;
+        upcoming.push({
+          kind: sp.hasReminder ? 'reminder' : 'spot',
+          title: display,
+          start: sp.start,
+          end: sp.end,
+          date: sp.date,
+          hasReminder: sp.hasReminder,
+          remindBeforeMin: sp.remindBeforeMin,
+          startEp: sEp,
+          endEp: ymdHmToEpoch(sp.date, sp.end)
+        });
+      }
     }
     upcoming.sort((a, b) => a.startEp - b.startEp);
     const next = upcoming[0] || null;
@@ -333,12 +462,61 @@
     if (activeBlock) {
       const d = activeBlock.recurringDaily ? now.date : activeBlock.date;
       active = { kind: 'block', id: activeBlock.id, title: activeBlock.title, sub: activeBlock.reason || 'Blocked by admin', startEp: ymdHmToEpoch(d, activeBlock.start), endEp: ymdHmToEpoch(d, activeBlock.end) };
-    } else if (activeMeeting) {
-      active = { kind: 'meeting', id: activeMeeting.id, title: activeMeeting.title, sub: `${activeMeeting.time} – ${activeMeeting.end}`, startEp: ymdHmToEpoch(activeMeeting.date, activeMeeting.time), endEp: ymdHmToEpoch(activeMeeting.date, activeMeeting.end) };
-    } else if (activeBooking) {
-      active = { kind: 'booking', id: activeBooking.id, title: activeBooking.person || activeBooking.title, sub: `${activeBooking.title} · ${activeBooking.start} – ${activeBooking.end}`, startEp: ymdHmToEpoch(activeBooking.date, activeBooking.start), endEp: ymdHmToEpoch(activeBooking.date, activeBooking.end) };
+    } else if (activeReminder) {
+      const head = activeReminder.person ? `${activeReminder.person} — ${activeReminder.title}` : activeReminder.title;
+      active = { kind: 'meeting', id: activeReminder.id, title: head, sub: `Reminder (${activeReminder.remindBeforeMin}m) · ${activeReminder.start} – ${activeReminder.end}`, startEp: ymdHmToEpoch(activeReminder.date, activeReminder.start), endEp: ymdHmToEpoch(activeReminder.date, activeReminder.end) };
+    } else if (activeSpot) {
+      active = { kind: 'booking', id: activeSpot.id, title: activeSpot.person || activeSpot.title, sub: `${activeSpot.title} · ${activeSpot.start} – ${activeSpot.end}`, startEp: ymdHmToEpoch(activeSpot.date, activeSpot.start), endEp: ymdHmToEpoch(activeSpot.date, activeSpot.end) };
     }
-    return { now, active, next };
+    return { now, active, next, spots };
+  }
+
+  /* ---------- Early Web Reminder Banner & Soft Chime ---------- */
+  function updateReminderBanner(now, spots) {
+    const banner = $('reminderBanner');
+    if (!banner) return;
+
+    const candidates = spots.filter((sp) => sp.hasReminder && !sp.endedEarly).map((sp) => {
+      const startEp = ymdHmToEpoch(sp.date, sp.start);
+      const endEp = ymdHmToEpoch(sp.date, sp.end);
+      const triggerEp = startEp - sp.remindBeforeMin * 60;
+      return { sp, startEp, endEp, triggerEp, key: `${sp.id}:${sp.date}:${sp.start}:${sp.remindBeforeMin}` };
+    }).filter((c) => now.epochSec >= c.triggerEp && now.epochSec < c.endEp && !dismissedReminders.has(c.key));
+
+    candidates.sort((a, b) => a.startEp - b.startEp);
+    if (candidates.length > 0) {
+      const c = candidates[0];
+      currentBannerKey = c.key;
+      const label = c.sp.person ? `${c.sp.person} — ${c.sp.title}` : c.sp.title;
+      if (now.epochSec < c.startEp) {
+        $('reminderTitle').textContent = `Upcoming Reminder (${c.sp.remindBeforeMin}m prior)`;
+        $('reminderText').textContent = `${label} starts at ${c.sp.start} · in ${fmtCountdown(c.startEp - now.epochSec)}`;
+      } else {
+        $('reminderTitle').textContent = 'Spot Reminder Active';
+        $('reminderText').textContent = `${label} (${c.sp.start}–${c.sp.end}) · ends in ${fmtCountdown(c.endEp - now.epochSec)}`;
+      }
+      banner.classList.remove('hidden');
+      if (!soundedReminders.has(c.key)) {
+        soundedReminders.add(c.key);
+        playSoftChime();
+      }
+      return;
+    }
+
+    const rem = state && state.pendingReminder;
+    if (rem) {
+      const key = `srv:${rem.id || rem.title}:${rem.time}`;
+      if (!dismissedReminders.has(key)) {
+        currentBannerKey = key;
+        $('reminderTitle').textContent = 'Spot Reminder Active';
+        $('reminderText').textContent = `${rem.title} at ${rem.time} (${rem.durationMin || 30} min)`;
+        banner.classList.remove('hidden');
+        return;
+      }
+    }
+
+    currentBannerKey = '';
+    banner.classList.add('hidden');
   }
 
   /* ---------- Render Hero & Admin OLED Mirror ---------- */
@@ -348,28 +526,31 @@
     if ($('liveDate')) $('liveDate').textContent = `${now.labelDate} · Colombo`;
     if (!state) return;
 
+    const { active, next, spots } = computeLive(state);
+    updateReminderBanner(now, spots);
+
+    // Respect backend status; returns FREE automatically when active slot ends
     const eff = String(state.effectiveStatus || state.deskStatus || 'FREE').toUpperCase();
     document.documentElement.setAttribute('data-status', eff);
 
     const mouth = $('faceMouth');
     if (mouth) mouth.setAttribute('d', MOUTH_PATHS[eff] || MOUTH_PATHS.FREE);
 
-    const { active, next } = computeLive(state);
     const ds = state.deviceSession || {};
-    if ($('heroStatusLabel')) $('heroStatusLabel').textContent = eff;
+    if ($('heroStatusLabel')) $('heroStatusLabel').textContent = eff === 'MEETING' ? 'REMINDER' : eff;
 
     const headlines = {
       FREE: 'Desk is Free',
-      OCCUPIED: active ? active.title : (state.currentUser || 'Desk Occupied'),
+      OCCUPIED: active ? active.title : (state.currentUser || 'Spot Booked'),
       AWAY: 'Temporarily Away',
-      MEETING: active ? active.title : 'In a Meeting',
+      MEETING: active ? active.title : 'Reminder Active',
       BLOCKED: active ? active.title : 'Desk Blocked'
     };
     const subs = {
-      FREE: 'Available right now — reserve a slot or press B1 on the desk unit.',
+      FREE: 'Available right now — book a spot online or press B1 on the desk unit. It returns to Free automatically when your slot ends.',
       OCCUPIED: active ? active.sub : (state.statusNote || 'Currently checked in at desk.'),
       AWAY: state.statusNote || 'Stepped out briefly — press B1 on return.',
-      MEETING: active ? active.sub : (state.statusNote || 'Meeting in progress.'),
+      MEETING: active ? active.sub : (state.statusNote || 'Reminder spot in progress.'),
       BLOCKED: active ? active.sub : (state.statusNote || 'Unavailable.')
     };
     if ($('heroHeadline')) $('heroHeadline').textContent = headlines[eff] || eff;
@@ -379,6 +560,7 @@
     if (metaRow) {
       const chips = [];
       if (active && active.kind === 'booking' && ds.arrived) chips.push('<span class="badge">ARRIVED (B1)</span>');
+      if (active && active.kind === 'meeting') chips.push('<span class="badge purple">REMINDER ON</span>');
       if (ds.tempOut) chips.push('<span class="badge blue">TEMP OUT</span>');
       if (ds.tempOutCount > 0) chips.push(`<span class="badge ended">TEMP OUT ×${Number(ds.tempOutCount)}</span>`);
       metaRow.innerHTML = chips.join('');
@@ -394,7 +576,7 @@
       ringProg = Math.min(1, Math.max(0, rem / tot));
       ringTxt = fmtShortRing(rem);
       timerWrap.classList.remove('hidden');
-      $('heroCountdownLabel').textContent = eff === 'AWAY' ? 'Slot left' : 'Remaining';
+      $('heroCountdownLabel').textContent = eff === 'AWAY' ? 'Slot left' : 'Free in';
       $('heroCountdown').textContent = fmtCountdown(rem);
     } else if (eff === 'FREE' && next && next.startEp > now.epochSec) {
       const wait = next.startEp - now.epochSec;
@@ -411,8 +593,8 @@
     if ($('faceRingProgress')) $('faceRingProgress').style.strokeDashoffset = String(RING_CIRC * (1 - ringProg));
     if ($('heroNextText')) {
       $('heroNextText').textContent = next
-        ? `${next.date === now.date ? '' : next.date + ' '}${next.start} — ${next.title}`
-        : 'No upcoming events scheduled';
+        ? `${next.date === now.date ? '' : next.date + ' '}${next.start} — ${next.title}${next.hasReminder ? ` (🔔 ${next.remindBeforeMin}m)` : ''}`
+        : 'No upcoming spots booked';
     }
 
     const syncMs = state.lastDeviceSync ? (Date.now() - new Date(state.lastDeviceSync).getTime()) : Infinity;
@@ -449,7 +631,7 @@
       scenario = simMode;
       connText = 'PREVIEW';
       if (simMode === 'FREE') {
-        l1 = 'DESK FREE'; l2 = 'Available now'; l3 = 'Next 14:00 Demo'; rProg = 1; rTxt = 'OK'; footer = 'B1:BOOK   HOLD B1:1H';
+        l1 = 'DESK FREE'; l2 = 'Available now'; l3 = 'Next 14:00 Spot'; rProg = 1; rTxt = 'OK'; footer = 'B1:BOOK   HOLD B1:1H';
         gClass += ' on'; gText = 'ON';
       } else if (simMode === 'ARRIVE') {
         l1 = 'ARRIVE?'; l2 = 'Isuru Lab Work'; l3 = 'Left 58:12'; rProg = 0.85; rTxt = '58m'; footer = 'B1:ARRIVE  B2:END?';
@@ -461,13 +643,13 @@
         l1 = 'TEMP OUT'; l2 = 'Away 04:15'; l3 = 'Left 37:55'; rProg = 0.63; rTxt = 'OUT'; footer = 'B1:BACK     B2:END?';
         gClass += ' on'; bClass += ' on blink-fast'; gText = 'ON'; bText = 'FAST BLINK';
       } else if (simMode === 'MEETING') {
-        l1 = 'MEETING'; l2 = 'Supervisor Sync'; l3 = 'Left 18:40'; rProg = 0.62; rTxt = '19m'; footer = 'B1:TMP OUT  B2:END?';
+        l1 = 'REMINDER'; l2 = 'Lab Call'; l3 = 'Left 18:40'; rProg = 0.62; rTxt = '19m'; footer = 'B1:TMP OUT  B2:END?';
         bClass += ' on'; bText = 'ON';
       } else if (simMode === 'BLOCKED') {
         l1 = 'BLOCKED'; l2 = 'Lunch Break'; l3 = 'Left 25:00'; rProg = 0.42; rTxt = '25m'; footer = 'B2:SYNC STATE';
         bClass += ' on'; bText = 'ON';
       }
-      $('previewModeBadge').textContent = 'PREVIEW: ' + simMode;
+      $('previewModeBadge').textContent = 'PREVIEW: ' + (simMode === 'MEETING' ? 'REMINDER' : simMode);
       $('previewModeBadge').className = 'badge blue';
     } else {
       const waitingArrive = Boolean(active && active.kind === 'booking' && !ds.arrived && eff !== 'AWAY');
@@ -517,44 +699,25 @@
     $('hwLastEvent').textContent = ds.lastEnded ? `Ended ${ds.lastEnded.kind}` : (ds.lastEventId ? ds.lastEventId.slice(0, 14) : 'None');
   }
 
-  /* ---------- Lists ---------- */
-  function buildBookingHtml(bk, now, showAdminBtns) {
-    const live = bk.date === now.date && now.minutes >= toMin(bk.start) && now.minutes < toMin(bk.end);
+  /* ---------- Unified Spot & Block Cards ---------- */
+  function buildSpotHtml(sp, now, showAdminBtns) {
+    const live = !sp.endedEarly && sp.date === now.date && now.minutes >= toMin(sp.start) && now.minutes < toMin(sp.end);
+    const remTxt = sp.hasReminder ? `${sp.remindBeforeMin}m before` : '';
+    const who = sp.person ? ` · ${esc(sp.person)}` : '';
     return `<div class="item-card${live ? ' is-live' : ''}">
       <div class="item-main">
         <div class="item-title">
-          ${esc(bk.title)}
-          <span class="badge blue">BOOKING</span>
+          ${esc(sp.title)}
+          ${sp.hasReminder ? `<span class="badge purple">🔔 ${esc(remTxt)}</span>` : '<span class="badge blue">SPOT</span>'}
           ${live ? '<span class="badge">LIVE</span>' : ''}
-          ${bk.endedEarly ? '<span class="badge ended">ENDED EARLY</span>' : ''}
+          ${sp.endedEarly ? '<span class="badge ended">ENDED EARLY</span>' : ''}
         </div>
-        <div class="item-meta">${esc(bk.date)} · ${esc(bk.start)}–${esc(bk.end)} · ${esc(bk.person)}</div>
-        ${bk.notes ? `<div class="item-note">${esc(bk.notes)}</div>` : ''}
+        <div class="item-meta">${esc(sp.date)} · ${esc(sp.start)}–${esc(sp.end)} (${sp.durationMin}m)${who}</div>
+        ${sp.notes ? `<div class="item-note">${esc(sp.notes)}</div>` : ''}
       </div>
       ${showAdminBtns ? `<div class="item-actions">
-        <button class="item-btn" data-edit="booking" data-id="${esc(bk.id)}">Edit</button>
-        <button class="item-btn del" data-del="booking" data-id="${esc(bk.id)}">Delete</button>
-      </div>` : ''}
-    </div>`;
-  }
-
-  function buildMeetingHtml(mt, now, showAdminBtns) {
-    const end = mt.end || minToHm(toMin(mt.time) + (Number(mt.durationMin) || 30));
-    const live = mt.date === now.date && now.minutes >= toMin(mt.time) && now.minutes < toMin(end);
-    return `<div class="item-card${live ? ' is-live' : ''}">
-      <div class="item-main">
-        <div class="item-title">
-          ${esc(mt.title)}
-          <span class="badge">MEETING</span>
-          ${live ? '<span class="badge">LIVE</span>' : ''}
-          ${mt.endedEarly ? '<span class="badge ended">ENDED</span>' : ''}
-        </div>
-        <div class="item-meta">${esc(mt.date)} · ${esc(mt.time)}–${esc(end)} (${esc(mt.durationMin || 30)}m) · Remind ${esc(mt.remindBeforeMin ?? 10)}m</div>
-        ${mt.notes ? `<div class="item-note">${esc(mt.notes)}</div>` : ''}
-      </div>
-      ${showAdminBtns ? `<div class="item-actions">
-        <button class="item-btn" data-edit="meeting" data-id="${esc(mt.id)}">Edit</button>
-        <button class="item-btn del" data-del="meeting" data-id="${esc(mt.id)}">Delete</button>
+        <button class="item-btn" data-edit="${esc(sp.kind)}" data-id="${esc(sp.id)}">Edit</button>
+        <button class="item-btn del" data-del="${esc(sp.kind)}" data-id="${esc(sp.id)}">Delete</button>
       </div>` : ''}
     </div>`;
   }
@@ -577,19 +740,19 @@
 
   function renderBookBusyList() {
     if (!state || !$('bookBusyList')) return;
-    const targetDate = ($('bkDate') && $('bkDate').value) || colomboNow().date;
+    const targetDate = ($('spDate') && $('spDate').value) || colomboNow().date;
     if ($('bookBusyDateLabel')) $('bookBusyDateLabel').textContent = targetDate;
 
     const entries = [];
     (state.blocks || []).filter((b) => b.recurringDaily || b.date === targetDate).forEach((b) => {
       entries.push({ start: b.start, html: `<div class="item-card"><div class="item-main"><div class="item-title">${esc(b.title)} <span class="badge ended">BLOCKED</span></div><div class="item-meta">${esc(b.start)}–${esc(b.end)}</div></div></div>` });
     });
-    (state.meetings || []).filter((m) => m.date === targetDate).forEach((m) => {
-      const end = m.end || minToHm(toMin(m.time) + (Number(m.durationMin) || 30));
-      entries.push({ start: m.time, html: `<div class="item-card"><div class="item-main"><div class="item-title">${esc(m.title)} <span class="badge">MEETING</span></div><div class="item-meta">${esc(m.time)}–${esc(end)}</div></div></div>` });
-    });
-    (state.bookings || []).filter((bk) => bk.date === targetDate).forEach((bk) => {
-      entries.push({ start: bk.start, html: `<div class="item-card"><div class="item-main"><div class="item-title">${esc(bk.person)} — ${esc(bk.title)} <span class="badge blue">BOOKED</span></div><div class="item-meta">${esc(bk.start)}–${esc(bk.end)}</div></div></div>` });
+    getUnifiedSpots().filter((sp) => sp.date === targetDate && !sp.endedEarly).forEach((sp) => {
+      const badge = sp.hasReminder
+        ? `<span class="badge purple">🔔 ${sp.remindBeforeMin}m</span>`
+        : '<span class="badge blue">BOOKED</span>';
+      const label = sp.person ? `${esc(sp.person)} — ${esc(sp.title)}` : esc(sp.title);
+      entries.push({ start: sp.start, html: `<div class="item-card"><div class="item-main"><div class="item-title">${label} ${badge}</div><div class="item-meta">${esc(sp.start)}–${esc(sp.end)}</div></div></div>` });
     });
     entries.sort((a, b) => a.start.localeCompare(b.start));
     $('bookBusyList').innerHTML = entries.length
@@ -602,47 +765,42 @@
     const now = colomboNow();
     const isAdmin = Boolean(adminToken);
 
-    const bookings = (state.bookings || []).slice().sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
-    const meetings = (state.meetings || []).slice().sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
+    const spots = getUnifiedSpots();
+    const reminderCount = spots.filter((sp) => sp.hasReminder).length;
     const blocks = state.blocks || [];
 
-    $('kpiBookings').textContent = bookings.length;
-    $('kpiMeetings').textContent = meetings.length;
-    $('kpiBlocks').textContent = blocks.length;
-    $('countBookings').textContent = bookings.length;
-    $('countMeetings').textContent = meetings.length;
-    $('countBlocks').textContent = blocks.length;
-
-    const rem = state.pendingReminder;
-    if (rem) {
-      $('reminderBanner').classList.remove('hidden');
-      $('reminderText').textContent = `${rem.title} at ${rem.time} (${rem.durationMin || 30} min)`;
-    } else {
-      $('reminderBanner').classList.add('hidden');
-    }
+    if ($('kpiSpots')) $('kpiSpots').textContent = spots.length;
+    if ($('kpiReminders')) $('kpiReminders').textContent = reminderCount;
+    if ($('kpiBlocks')) $('kpiBlocks').textContent = blocks.length;
+    if ($('countSpots')) $('countSpots').textContent = spots.length;
+    if ($('countBlocks')) $('countBlocks').textContent = blocks.length;
 
     const todayItems = [];
     blocks.filter((b) => b.recurringDaily || b.date === now.date).forEach((b) => todayItems.push({ t: b.start, html: buildBlockHtml(b, false) }));
-    meetings.filter((m) => m.date === now.date).forEach((m) => todayItems.push({ t: m.time, html: buildMeetingHtml(m, now, false) }));
-    bookings.filter((bk) => bk.date === now.date).forEach((bk) => todayItems.push({ t: bk.start, html: buildBookingHtml(bk, now, false) }));
+    spots.filter((sp) => sp.date === now.date).forEach((sp) => todayItems.push({ t: sp.start, html: buildSpotHtml(sp, now, false) }));
     todayItems.sort((a, b) => a.t.localeCompare(b.t));
     $('todayAgendaList').innerHTML = todayItems.length
       ? todayItems.map((x) => x.html).join('')
-      : `<div class="empty-state">Clear schedule today — no bookings, meetings, or blocks yet.</div>`;
+      : `<div class="empty-state">Clear schedule today — desk is free all day.</div>`;
 
-    $('bookingsList').innerHTML = bookings.length
-      ? bookings.map((bk) => buildBookingHtml(bk, now, isAdmin)).join('')
-      : `<div class="empty-state">No desk bookings yet. Head to Book to reserve a slot.</div>`;
-    $('meetingsList').innerHTML = meetings.length
-      ? meetings.map((mt) => buildMeetingHtml(mt, now, isAdmin)).join('')
-      : `<div class="empty-state">No meetings scheduled yet.</div>`;
-    $('blocksList').innerHTML = blocks.length
-      ? blocks.map((b) => buildBlockHtml(b, isAdmin)).join('')
-      : `<div class="empty-state">No admin time blocks configured.</div>`;
+    const filteredSpots = spots.filter((sp) => {
+      if (spotFilter === 'reminder') return sp.hasReminder;
+      if (spotFilter === 'spot') return !sp.hasReminder;
+      return true;
+    });
+    if ($('spotsList')) {
+      $('spotsList').innerHTML = filteredSpots.length
+        ? filteredSpots.map((sp) => buildSpotHtml(sp, now, isAdmin)).join('')
+        : `<div class="empty-state">No spots match this filter yet.</div>`;
+    }
+    if ($('blocksList')) {
+      $('blocksList').innerHTML = blocks.length
+        ? blocks.map((b) => buildBlockHtml(b, isAdmin)).join('')
+        : `<div class="empty-state">No admin time blocks configured.</div>`;
+    }
 
     if ($('admBlocksList')) $('admBlocksList').innerHTML = blocks.length ? blocks.map((b) => buildBlockHtml(b, true)).join('') : `<div class="empty-state">No blackout blocks set.</div>`;
-    if ($('admBookingsList')) $('admBookingsList').innerHTML = bookings.length ? bookings.map((bk) => buildBookingHtml(bk, now, true)).join('') : `<div class="empty-state">No bookings.</div>`;
-    if ($('admMeetingsList')) $('admMeetingsList').innerHTML = meetings.length ? meetings.map((mt) => buildMeetingHtml(mt, now, true)).join('') : `<div class="empty-state">No meetings.</div>`;
+    if ($('admSpotsList')) $('admSpotsList').innerHTML = spots.length ? spots.map((sp) => buildSpotHtml(sp, now, true)).join('') : `<div class="empty-state">No booked spots yet.</div>`;
 
     selectedAdminStatus = state.deskStatus || 'FREE';
     document.querySelectorAll('.status-pick').forEach((btn) => btn.classList.toggle('active', btn.dataset.status === selectedAdminStatus));
@@ -654,7 +812,7 @@
     updateExportPreview();
   }
 
-  /* ---------- Calendar & .ics Export ---------- */
+  /* ---------- Calendar & .ics Export (with VALARM reminders) ---------- */
   function ensureCalInit() {
     const today = colomboNow().date;
     if (!selectedCalDate) selectedCalDate = today;
@@ -687,33 +845,44 @@
 
   function exportIcs() {
     if (!state) { toast('No schedule loaded yet', true); return; }
-    const bookings = state.bookings || [];
-    const meetings = state.meetings || [];
-    if (!bookings.length && !meetings.length) { toast('No bookings or meetings to export', true); return; }
+    const spots = getUnifiedSpots();
+    if (!spots.length) { toast('No booked spots to export', true); return; }
     const stamp = epochToIcsUtc(Math.floor(Date.now() / 1000));
     const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//DeskMate PRO//Portal//EN', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:DeskMate PRO'];
     let count = 0;
 
-    bookings.forEach((bk) => {
-      const startEp = ymdHmToEpoch(bk.date, bk.start);
-      let endEp = ymdHmToEpoch(bk.date, bk.end);
+    spots.forEach((sp) => {
+      const startEp = ymdHmToEpoch(sp.date, sp.start);
+      let endEp = ymdHmToEpoch(sp.date, sp.end);
       if (!startEp) return;
-      if (endEp <= startEp) endEp = startEp + 3600;
-      lines.push('BEGIN:VEVENT', `UID:${icsEsc(bk.id || `${bk.date}-${bk.start}-bk`)}@deskmate-pro`, `DTSTAMP:${stamp}`, `DTSTART:${epochToIcsUtc(startEp)}`, `DTEND:${epochToIcsUtc(endEp)}`, `SUMMARY:${icsEsc(`[Desk] ${bk.person ? bk.person + ' - ' : ''}${bk.title || 'Booking'}`)}`, `DESCRIPTION:${icsEsc(bk.notes || 'Desk reservation')}`, 'END:VEVENT');
-      count++;
-    });
-
-    meetings.forEach((mt) => {
-      const startEp = ymdHmToEpoch(mt.date, mt.time);
-      if (!startEp) return;
-      const durMin = Math.max(5, Number(mt.durationMin) || 30);
-      lines.push('BEGIN:VEVENT', `UID:${icsEsc(mt.id || `${mt.date}-${mt.time}-mt`)}@deskmate-pro`, `DTSTAMP:${stamp}`, `DTSTART:${epochToIcsUtc(startEp)}`, `DTEND:${epochToIcsUtc(startEp + durMin * 60)}`, `SUMMARY:${icsEsc(`[Meeting] ${mt.title || 'Meeting'}`)}`, `DESCRIPTION:${icsEsc(mt.notes || 'Scheduled meeting')}`, 'END:VEVENT');
+      if (endEp <= startEp) endEp = startEp + Math.max(5, sp.durationMin || 60) * 60;
+      const summary = `[Desk] ${sp.person ? sp.person + ' - ' : ''}${sp.title}`;
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:${icsEsc(sp.id || `${sp.date}-${sp.start}-${sp.kind}`)}@deskmate-pro`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART:${epochToIcsUtc(startEp)}`,
+        `DTEND:${epochToIcsUtc(endEp)}`,
+        `SUMMARY:${icsEsc(summary)}`,
+        `DESCRIPTION:${icsEsc(sp.notes || 'Desk reservation via DeskMate PRO')}`
+      );
+      if (sp.hasReminder) {
+        const trigger = sp.remindBeforeMin > 0 ? `-PT${sp.remindBeforeMin}M` : 'PT0S';
+        lines.push(
+          'BEGIN:VALARM',
+          `TRIGGER:${trigger}`,
+          'ACTION:DISPLAY',
+          `DESCRIPTION:${icsEsc(summary)}`,
+          'END:VALARM'
+        );
+      }
+      lines.push('END:VEVENT');
       count++;
     });
 
     lines.push('END:VCALENDAR');
     triggerDownload(new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/calendar;charset=utf-8' }), 'deskmate-pro-schedule.ics');
-    toast(`Exported ${count} event${count === 1 ? '' : 's'} to .ics`);
+    toast(`Exported ${count} spot${count === 1 ? '' : 's'} to .ics`);
   }
 
   function renderCalDayPanel(now) {
@@ -730,16 +899,13 @@
     ((state && state.blocks) || []).filter((b) => b.recurringDaily || b.date === selectedCalDate).forEach((b) => {
       items.push({ t: b.start || '00:00', html: buildBlockHtml(b, isAdmin) });
     });
-    ((state && state.meetings) || []).filter((m) => m.date === selectedCalDate).forEach((m) => {
-      items.push({ t: m.time || '00:00', html: buildMeetingHtml(m, now, isAdmin) });
-    });
-    ((state && state.bookings) || []).filter((bk) => bk.date === selectedCalDate).forEach((bk) => {
-      items.push({ t: bk.start || '00:00', html: buildBookingHtml(bk, now, isAdmin) });
+    getUnifiedSpots().filter((sp) => sp.date === selectedCalDate).forEach((sp) => {
+      items.push({ t: sp.start || '00:00', html: buildSpotHtml(sp, now, isAdmin) });
     });
     items.sort((a, b) => a.t.localeCompare(b.t));
 
     if ($('calDayCount')) $('calDayCount').textContent = items.length ? `${items.length} scheduled item${items.length === 1 ? '' : 's'}` : 'Open all day';
-    $('calDayList').innerHTML = items.length ? items.map((x) => x.html).join('') : `<div class="empty-state">No bookings, meetings, or blocks on ${esc(selectedCalDate)}.</div>`;
+    $('calDayList').innerHTML = items.length ? items.map((x) => x.html).join('') : `<div class="empty-state">No spots or blocks on ${esc(selectedCalDate)}.</div>`;
   }
 
   function renderCalendar() {
@@ -756,8 +922,7 @@
       counts[date][key]++;
     };
     if (state) {
-      (state.bookings || []).forEach((bk) => bump(bk.date, 'bk'));
-      (state.meetings || []).forEach((m) => bump(m.date, 'mt'));
+      getUnifiedSpots().forEach((sp) => bump(sp.date, sp.hasReminder ? 'mt' : 'bk'));
       (state.blocks || []).forEach((b) => { if (!b.recurringDaily && b.date) bump(b.date, 'bl'); });
     }
 
@@ -773,8 +938,8 @@
       const c = counts[ymd];
       const pills = [];
       if (c) {
-        if (c.bk) pills.push(`<span class="cal-pill bk" title="${c.bk} booking(s)">${c.bk}</span>`);
-        if (c.mt) pills.push(`<span class="cal-pill mt" title="${c.mt} meeting(s)">${c.mt}</span>`);
+        if (c.bk) pills.push(`<span class="cal-pill bk" title="${c.bk} spot(s)">${c.bk}</span>`);
+        if (c.mt) pills.push(`<span class="cal-pill mt" title="${c.mt} reminder spot(s)">${c.mt}</span>`);
         if (c.bl) pills.push(`<span class="cal-pill bl" title="${c.bl} block(s)">${c.bl}</span>`);
       }
       html += `<button type="button" class="cal-cell${outside ? ' is-outside' : ''}${ymd === now.date ? ' is-today' : ''}${ymd === selectedCalDate ? ' is-selected' : ''}" data-cal-date="${ymd}" aria-label="${ymd}">
@@ -787,12 +952,12 @@
   }
 
   /* ---------- Admin Reports & Export (PDF / Excel / CSV) ---------- */
-  function deriveEventStatus(itemDate, startHm, endHm, endedEarly, now) {
-    if (endedEarly) return 'Ended Early';
-    const s = toMin(startHm);
-    const e = toMin(endHm);
-    if (itemDate === now.date && s >= 0 && e >= 0 && now.minutes >= s && now.minutes < e) return 'Live';
-    if (itemDate < now.date || (itemDate === now.date && e >= 0 && now.minutes >= e)) return 'Completed';
+  function deriveEventStatus(sp, now) {
+    if (sp.endedEarly) return 'Ended Early';
+    const s = toMin(sp.start);
+    const e = toMin(sp.end);
+    if (sp.date === now.date && s >= 0 && e >= 0 && now.minutes >= s && now.minutes < e) return 'Live';
+    if (sp.date < now.date || (sp.date === now.date && e >= 0 && now.minutes >= e)) return 'Completed';
     return 'Upcoming';
   }
 
@@ -808,48 +973,20 @@
       return true;
     };
 
-    const rawMeetings = ((state && state.meetings) || []).slice().sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
-    const rawBookings = ((state && state.bookings) || []).slice().sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+    const allSpots = getUnifiedSpots().map((sp) => Object.assign({}, sp, {
+      status: deriveEventStatus(sp, now),
+      reminderLabel: sp.hasReminder ? `Yes (${sp.remindBeforeMin}m before)` : 'No'
+    }));
+
+    const spots = allSpots.filter((sp) => {
+      if (!inRange(sp.date)) return false;
+      if (scope === 'all') return true;
+      if (scope === 'reminders') return sp.hasReminder;
+      if (scope === 'spots') return !sp.hasReminder;
+      return false;
+    });
+
     const rawBlocks = ((state && state.blocks) || []).slice().sort((a, b) => `${a.recurringDaily ? '0' : (a.date || '')}${a.start}`.localeCompare(`${b.recurringDaily ? '0' : (b.date || '')}${b.start}`));
-
-    const meetings = (scope === 'all' || scope === 'meetings')
-      ? rawMeetings.filter((m) => inRange(m.date)).map((m) => {
-          const s = toMin(m.time);
-          const dur = Math.max(5, Number(m.durationMin) || 30);
-          const end = m.end || (s >= 0 ? minToHm(s + dur) : '');
-          return {
-            id: m.id || '',
-            title: m.title || '',
-            date: m.date || '',
-            start: m.time || '',
-            end,
-            durationMin: dur,
-            remindBeforeMin: Number(m.remindBeforeMin ?? 10),
-            status: deriveEventStatus(m.date, m.time, end, Boolean(m.endedEarly), now),
-            notes: m.notes || ''
-          };
-        })
-      : [];
-
-    const bookings = (scope === 'all' || scope === 'bookings')
-      ? rawBookings.filter((bk) => inRange(bk.date)).map((bk) => {
-          const s = toMin(bk.start);
-          const e = toMin(bk.end);
-          const dur = (s >= 0 && e > s) ? (e - s) : 0;
-          return {
-            id: bk.id || '',
-            person: bk.person || '',
-            title: bk.title || '',
-            date: bk.date || '',
-            start: bk.start || '',
-            end: bk.end || '',
-            durationMin: dur,
-            status: deriveEventStatus(bk.date, bk.start, bk.end, Boolean(bk.endedEarly), now),
-            notes: bk.notes || ''
-          };
-        })
-      : [];
-
     const blocks = (scope === 'all' || scope === 'blocks')
       ? rawBlocks.filter((b) => b.recurringDaily || inRange(b.date)).map((b) => ({
           id: b.id || '',
@@ -862,10 +999,10 @@
         }))
       : [];
 
-    const meetTotalMin = meetings.reduce((sum, m) => sum + m.durationMin, 0);
-    const bookTotalMin = bookings.reduce((sum, b) => sum + b.durationMin, 0);
+    const totalSpotMin = spots.reduce((sum, sp) => sum + (sp.durationMin || 0), 0);
+    const reminderSpotCount = spots.filter((sp) => sp.hasReminder).length;
     const rangeLabel = (from || to) ? `${from || 'Start'} to ${to || 'Latest'}` : 'All Dates';
-    return { now, scope, from, to, rangeLabel, meetings, bookings, blocks, meetTotalMin, bookTotalMin };
+    return { now, scope, from, to, rangeLabel, spots, blocks, totalSpotMin, reminderSpotCount };
   }
 
   function updateExportPreview() {
@@ -873,8 +1010,7 @@
     if (!badge) return;
     const d = getFilteredReportData();
     const parts = [];
-    if (d.scope === 'all' || d.scope === 'meetings') parts.push(`${d.meetings.length} Meeting${d.meetings.length === 1 ? '' : 's'}`);
-    if (d.scope === 'all' || d.scope === 'bookings') parts.push(`${d.bookings.length} Booking${d.bookings.length === 1 ? '' : 's'}`);
+    if (d.scope !== 'blocks') parts.push(`${d.spots.length} Spot${d.spots.length === 1 ? '' : 's'} (${d.reminderSpotCount} 🔔)`);
     if (d.scope === 'all' || d.scope === 'blocks') parts.push(`${d.blocks.length} Block${d.blocks.length === 1 ? '' : 's'}`);
     badge.textContent = parts.join(' · ');
   }
@@ -882,41 +1018,24 @@
   function buildPrintReportHtml(d) {
     const logoSvg = `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="60" height="60" rx="16" fill="#0c0f10"/><rect x="8" y="8" width="48" height="48" rx="15" fill="#121617" stroke="#f8fafc" stroke-width="2.5"/><rect x="20" y="20" width="9" height="15" rx="4.5" fill="#34f596"/><rect x="35" y="20" width="9" height="15" rx="4.5" fill="#34f596"/><path d="M25 43c4.2 3.2 9.8 3.2 14 0" fill="none" stroke="#34f596" stroke-width="3.2" stroke-linecap="round"/></svg>`;
     const di = (state && state.deviceInfo) || {};
-    const meetHrs = (d.meetTotalMin / 60).toFixed(1);
-    const bookHrs = (d.bookTotalMin / 60).toFixed(1);
+    const totalHrs = (d.totalSpotMin / 60).toFixed(1);
 
-    const meetTable = (d.scope === 'all' || d.scope === 'meetings') ? `
+    const spotTable = d.scope !== 'blocks' ? `
       <div class="pr-section">
-        <h2>Meetings (${d.meetings.length})</h2>
-        ${d.meetings.length ? `<table class="pr-table">
-          <thead><tr><th>Date</th><th>Time</th><th>Min</th><th>Meeting Title</th><th>Remind</th><th>Status</th><th>Notes</th></tr></thead>
-          <tbody>${d.meetings.map((m) => `<tr>
-            <td>${esc(m.date)}</td>
-            <td>${esc(m.start)}–${esc(m.end)}</td>
-            <td>${m.durationMin}</td>
-            <td><strong>${esc(m.title)}</strong></td>
-            <td>${m.remindBeforeMin}m</td>
-            <td>${esc(m.status)}</td>
-            <td>${esc(m.notes || '—')}</td>
+        <h2>Booked Spots (${d.spots.length})</h2>
+        ${d.spots.length ? `<table class="pr-table">
+          <thead><tr><th>Date</th><th>Time</th><th>Min</th><th>Person</th><th>Label</th><th>Reminder</th><th>Status</th><th>Notes</th></tr></thead>
+          <tbody>${d.spots.map((sp) => `<tr>
+            <td>${esc(sp.date)}</td>
+            <td>${esc(sp.start)}–${esc(sp.end)}</td>
+            <td>${sp.durationMin}</td>
+            <td>${esc(sp.person || '—')}</td>
+            <td><strong>${esc(sp.title)}</strong></td>
+            <td>${esc(sp.reminderLabel)}</td>
+            <td>${esc(sp.status)}</td>
+            <td>${esc(sp.notes || '—')}</td>
           </tr>`).join('')}</tbody>
-        </table>` : '<div class="pr-empty">No meetings match the selected filter.</div>'}
-      </div>` : '';
-
-    const bookTable = (d.scope === 'all' || d.scope === 'bookings') ? `
-      <div class="pr-section">
-        <h2>Desk Bookings (${d.bookings.length})</h2>
-        ${d.bookings.length ? `<table class="pr-table">
-          <thead><tr><th>Date</th><th>Time</th><th>Min</th><th>Person</th><th>Title</th><th>Status</th><th>Notes</th></tr></thead>
-          <tbody>${d.bookings.map((b) => `<tr>
-            <td>${esc(b.date)}</td>
-            <td>${esc(b.start)}–${esc(b.end)}</td>
-            <td>${b.durationMin}</td>
-            <td><strong>${esc(b.person)}</strong></td>
-            <td>${esc(b.title)}</td>
-            <td>${esc(b.status)}</td>
-            <td>${esc(b.notes || '—')}</td>
-          </tr>`).join('')}</tbody>
-        </table>` : '<div class="pr-empty">No desk bookings match the selected filter.</div>'}
+        </table>` : '<div class="pr-empty">No booked spots match the selected filter.</div>'}
       </div>` : '';
 
     const blockTable = (d.scope === 'all' || d.scope === 'blocks') ? `
@@ -940,7 +1059,7 @@
           ${logoSvg}
           <div>
             <h1 class="pr-title">DeskMate PRO — Schedule Report</h1>
-            <p class="pr-sub">Meetings, Desk Reservations &amp; Blackout Summary</p>
+            <p class="pr-sub">Desk Spot Reservations, Reminders &amp; Blackout Summary</p>
           </div>
         </div>
         <div class="pr-meta">
@@ -951,15 +1070,13 @@
       </div>
 
       <div class="pr-kpis">
-        <div class="pr-kpi"><span>Meetings</span><strong>${d.meetings.length}</strong></div>
-        <div class="pr-kpi"><span>Meeting Hours</span><strong>${meetHrs} h</strong></div>
-        <div class="pr-kpi"><span>Bookings</span><strong>${d.bookings.length}</strong></div>
-        <div class="pr-kpi"><span>Booking Hours</span><strong>${bookHrs} h</strong></div>
+        <div class="pr-kpi"><span>Booked Spots</span><strong>${d.spots.length}</strong></div>
+        <div class="pr-kpi"><span>With Reminder</span><strong>${d.reminderSpotCount}</strong></div>
+        <div class="pr-kpi"><span>Total Hours</span><strong>${totalHrs} h</strong></div>
         <div class="pr-kpi"><span>Time Blocks</span><strong>${d.blocks.length}</strong></div>
       </div>
 
-      ${meetTable}
-      ${bookTable}
+      ${spotTable}
       ${blockTable}
 
       <div class="pr-footer">
@@ -973,8 +1090,7 @@
     if (!state) { toast('Data not loaded yet', true); return; }
     const root = $('printReportRoot');
     if (!root) return;
-    const d = getFilteredReportData();
-    root.innerHTML = buildPrintReportHtml(d);
+    root.innerHTML = buildPrintReportHtml(getFilteredReportData());
     document.body.classList.add('printing-admin-report');
     setTimeout(() => window.print(), 60);
   }
@@ -997,15 +1113,14 @@
     const di = state.deviceInfo || {};
 
     const summaryRows = [
-      ['Report', 'DeskMate PRO Schedule & Meeting Report'],
+      ['Report', 'DeskMate PRO Spot & Reminder Report'],
       ['Generated (Asia/Colombo)', d.now.fullStamp],
       ['Date Filter', d.rangeLabel],
       ['Scope', d.scope.toUpperCase()],
       ['Current Desk Status', state.effectiveStatus || state.deskStatus || 'FREE'],
-      ['Total Meetings', d.meetings.length],
-      ['Total Meeting Hours', Number((d.meetTotalMin / 60).toFixed(2))],
-      ['Total Desk Bookings', d.bookings.length],
-      ['Total Booking Hours', Number((d.bookTotalMin / 60).toFixed(2))],
+      ['Total Booked Spots', d.spots.length],
+      ['Spots With Reminder', d.reminderSpotCount],
+      ['Total Booked Hours', Number((d.totalSpotMin / 60).toFixed(2))],
       ['Total Time Blocks', d.blocks.length],
       ['ESP32-C3 Firmware', di.fw || 'N/A'],
       ['ESP32-C3 IP', di.ip || 'N/A'],
@@ -1013,20 +1128,12 @@
     ];
 
     const sheets = [buildXmlSheet('Summary', [200, 300], ['Metric', 'Value'], summaryRows)];
-    if (d.scope === 'all' || d.scope === 'meetings') {
+    if (d.scope !== 'blocks') {
       sheets.push(buildXmlSheet(
-        'Meetings',
-        [100, 88, 60, 60, 68, 190, 82, 92, 220],
-        ['ID', 'Date', 'Start', 'End', 'Dur (min)', 'Title', 'Remind (min)', 'Status', 'Notes'],
-        d.meetings.map((m) => [m.id, m.date, m.start, m.end, m.durationMin, m.title, m.remindBeforeMin, m.status, m.notes])
-      ));
-    }
-    if (d.scope === 'all' || d.scope === 'bookings') {
-      sheets.push(buildXmlSheet(
-        'Bookings',
-        [100, 88, 60, 60, 68, 130, 180, 92, 220],
-        ['ID', 'Date', 'Start', 'End', 'Dur (min)', 'Person', 'Title', 'Status', 'Notes'],
-        d.bookings.map((b) => [b.id, b.date, b.start, b.end, b.durationMin, b.person, b.title, b.status, b.notes])
+        'Spots',
+        [95, 86, 58, 58, 66, 125, 175, 108, 76, 90, 210],
+        ['ID', 'Date', 'Start', 'End', 'Dur (min)', 'Person', 'Label', 'Reminder', 'Remind (min)', 'Status', 'Notes'],
+        d.spots.map((sp) => [sp.id, sp.date, sp.start, sp.end, sp.durationMin, sp.person, sp.title, sp.hasReminder ? 'Yes' : 'No', sp.hasReminder ? sp.remindBeforeMin : '', sp.status, sp.notes])
       ));
     }
     if (d.scope === 'all' || d.scope === 'blocks') {
@@ -1070,11 +1177,10 @@
     if (!adminToken) { toast('Admin sign-in required', true); return; }
     if (!state) { toast('Data not loaded yet', true); return; }
     const d = getFilteredReportData();
-    const rows = [['Type', 'Date', 'Start', 'End', 'DurationMin', 'PersonOrRule', 'Title', 'RemindBeforeMin', 'Status', 'Notes']];
+    const rows = [['Type', 'Date', 'Start', 'End', 'DurationMin', 'PersonOrRule', 'Label', 'Reminder', 'RemindBeforeMin', 'Status', 'Notes']];
 
-    d.meetings.forEach((m) => rows.push(['Meeting', m.date, m.start, m.end, m.durationMin, '', m.title, m.remindBeforeMin, m.status, m.notes]));
-    d.bookings.forEach((b) => rows.push(['Booking', b.date, b.start, b.end, b.durationMin, b.person, b.title, '', b.status, b.notes]));
-    d.blocks.forEach((b) => rows.push(['Time Block', b.date, b.start, b.end, '', b.type, b.title, '', 'Active', b.reason]));
+    d.spots.forEach((sp) => rows.push(['Spot', sp.date, sp.start, sp.end, sp.durationMin, sp.person, sp.title, sp.hasReminder ? 'Yes' : 'No', sp.hasReminder ? sp.remindBeforeMin : '', sp.status, sp.notes]));
+    d.blocks.forEach((b) => rows.push(['Time Block', b.date, b.start, b.end, '', b.type, b.title, 'No', '', 'Active', b.reason]));
 
     if (rows.length === 1) { toast('No records match this filter', true); return; }
     const csvText = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
@@ -1083,7 +1189,7 @@
     toast(`Downloaded ${filename}`);
   }
 
-  /* ---------- Admin Sync, Fetch & Edit Modal ---------- */
+  /* ---------- Admin Sync, Fetch & Unified Edit Modal ---------- */
   function syncAdminUi() {
     const logged = Boolean(adminToken);
     if ($('adminNavBadge')) $('adminNavBadge').textContent = logged ? 'Admin ✓' : 'Admin';
@@ -1103,33 +1209,107 @@
     }
   }
 
+  function buildEditBackupPayload(item) {
+    if (item.kind === 'meeting') {
+      return {
+        url: '/api/meetings',
+        body: {
+          title: item.title,
+          date: item.date,
+          time: item.start,
+          durationMin: Math.max(5, item.durationMin || 30),
+          remindBeforeMin: item.remindBeforeMin,
+          notes: packMeetingNotes(item.person, item.notes)
+        }
+      };
+    }
+    return {
+      url: '/api/bookings',
+      body: {
+        person: item.person || 'Guest',
+        title: item.title,
+        date: item.date,
+        start: item.start,
+        end: item.end,
+        notes: item.notes
+      }
+    };
+  }
+
+  function syncEditRemPreview() {
+    const pv = $('editRemPreview');
+    const st = $('editStart');
+    const rm = $('editRemindMin');
+    if (pv && st && rm) pv.textContent = fmtRemindAlertClock(st.value, rm.value);
+  }
+
   function openEdit(kind, id) {
     if (!state) return;
-    const item = kind === 'booking'
-      ? (state.bookings || []).find((x) => x.id === id)
-      : (state.meetings || []).find((x) => x.id === id);
+    const item = getUnifiedSpots().find((x) => x.kind === kind && x.id === id);
     if (!item) return;
-    editCtx = { kind, id };
-    $('editModalTitle').textContent = kind === 'booking' ? 'Edit Booking' : 'Edit Meeting';
-    $('editFields').innerHTML = kind === 'booking' ? `
-      <label>Person <input name="person" value="${esc(item.person)}" required /></label>
-      <label>Title <input name="title" value="${esc(item.title)}" required /></label>
+    editCtx = Object.assign({}, item);
+
+    $('editModalTitle').textContent = 'Edit Desk Spot & Reminder';
+    $('editFields').innerHTML = `
+      <div class="field-row">
+        <label>Person <input name="person" value="${esc(item.person)}" placeholder="e.g. Isuru" required /></label>
+        <label>Purpose / Label <input name="title" value="${esc(item.title)}" placeholder="Desk Spot" /></label>
+      </div>
       <div class="field-row three">
         <label>Date <input name="date" type="date" value="${esc(item.date)}" required /></label>
-        <label>Start <input name="start" type="time" value="${esc(item.start)}" required /></label>
+        <label>Start <input id="editStart" name="start" type="time" value="${esc(item.start)}" required /></label>
         <label>End <input name="end" type="time" value="${esc(item.end)}" required /></label>
       </div>
-      <label>Notes <input name="notes" value="${esc(item.notes || '')}" /></label>
-    ` : `
-      <label>Title <input name="title" value="${esc(item.title)}" required /></label>
-      <div class="field-row three">
-        <label>Date <input name="date" type="date" value="${esc(item.date)}" required /></label>
-        <label>Time <input name="time" type="time" value="${esc(item.time)}" required /></label>
-        <label>Duration (min) <input name="durationMin" type="number" min="5" max="480" value="${esc(item.durationMin || 30)}" required /></label>
+      <label>Notes <input name="notes" value="${esc(item.notes)}" placeholder="Optional" /></label>
+      <div class="remind-box${item.hasReminder ? ' is-on' : ''}" id="editRemindBox">
+        <label class="switch-row" for="editRemindToggle">
+          <span class="switch-copy">
+            <strong class="switch-title">Reminder alert</strong>
+            <span class="switch-sub">Toggle ON/OFF or edit minutes before start</span>
+          </span>
+          <span class="switch-wrap">
+            <input id="editRemindToggle" name="hasReminder" type="checkbox" class="switch-input"${item.hasReminder ? ' checked' : ''} />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+        <div id="editRemindOptions" class="remind-options${item.hasReminder ? '' : ' hidden'}">
+          <div class="dur-pills">
+            ${[0, 5, 10, 15, 30].map((m) => `<button type="button" class="edit-rem-pill${item.remindBeforeMin === m ? ' active' : ''}" data-erem="${m}">${m === 0 ? 'At start' : m + 'm'}</button>`).join('')}
+          </div>
+          <div class="field-row">
+            <label>Remind before (min)
+              <input id="editRemindMin" name="remindBeforeMin" type="number" min="0" max="120" value="${esc(item.hasReminder ? item.remindBeforeMin : 10)}" />
+            </label>
+            <div class="rem-preview-box">
+              <span class="rem-preview-tag">ALERT TIME</span>
+              <strong id="editRemPreview" class="mono">—</strong>
+            </div>
+          </div>
+        </div>
       </div>
-      <label>Remind Before (min) <input name="remindBeforeMin" type="number" min="0" max="120" value="${esc(item.remindBeforeMin ?? 10)}" required /></label>
-      <label>Notes <input name="notes" value="${esc(item.notes || '')}" /></label>
     `;
+
+    $('editRemindToggle').addEventListener('change', () => {
+      const on = $('editRemindToggle').checked;
+      $('editRemindOptions').classList.toggle('hidden', !on);
+      $('editRemindBox').classList.toggle('is-on', on);
+      syncEditRemPreview();
+    });
+    $('editStart').addEventListener('input', syncEditRemPreview);
+    $('editRemindMin').addEventListener('input', () => {
+      const v = Number($('editRemindMin').value);
+      document.querySelectorAll('.edit-rem-pill').forEach((b) => b.classList.toggle('active', Number(b.dataset.erem) === v));
+      syncEditRemPreview();
+    });
+    $('editFields').querySelectorAll('.edit-rem-pill').forEach((b) => {
+      b.addEventListener('click', () => {
+        $('editRemindMin').value = b.dataset.erem;
+        document.querySelectorAll('.edit-rem-pill').forEach((x) => x.classList.toggle('active', x === b));
+        syncEditRemPreview();
+      });
+    });
+
+    syncEditRemPreview();
     $('editModal').classList.remove('hidden');
   }
 
@@ -1144,9 +1324,14 @@
     document.querySelector('.brand').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab('overview'); }
     });
-    $('goBookBtn').addEventListener('click', () => { switchTab('book'); $('bkPerson').focus(); });
-    $('goMeetingBtn').addEventListener('click', () => { switchTab('book'); $('mtTitle').focus(); });
+    $('goBookBtn').addEventListener('click', () => { switchTab('book'); $('spPerson').focus(); });
+    $('goCalBtn').addEventListener('click', () => switchTab('calendar'));
     $('goScheduleBtn').addEventListener('click', () => switchTab('schedule'));
+
+    $('reminderDismissBtn').addEventListener('click', () => {
+      if (currentBannerKey) dismissedReminders.add(currentBannerKey);
+      $('reminderBanner').classList.add('hidden');
+    });
 
     $('themeToggle').addEventListener('click', () => {
       applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
@@ -1162,16 +1347,57 @@
       });
     });
 
+    document.querySelectorAll('.filter-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        spotFilter = btn.dataset.filter;
+        document.querySelectorAll('.filter-chip').forEach((b) => b.classList.toggle('active', b === btn));
+        renderLists();
+      });
+    });
+
+    // Quick Duration Pills & Start-Time Auto-Shift
     document.querySelectorAll('.dur-pill[data-mins]').forEach((btn) => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.dur-pill[data-mins]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
-        const mins = Number(btn.dataset.mins) || 60;
-        const s = toMin($('bkStart').value);
-        if (s >= 0) $('bkEnd').value = minToHm(Math.min(23 * 60 + 59, s + mins));
+        selectedDurMin = Number(btn.dataset.mins) || 60;
+        const s = toMin($('spStart').value);
+        if (s >= 0) $('spEnd').value = minToHm(Math.min(23 * 60 + 59, s + selectedDurMin));
       });
     });
-    $('bkDate').addEventListener('change', renderBookBusyList);
+    $('spStart').addEventListener('change', () => {
+      if (selectedDurMin > 0) {
+        const s = toMin($('spStart').value);
+        if (s >= 0) $('spEnd').value = minToHm(Math.min(23 * 60 + 59, s + selectedDurMin));
+      }
+      updateRemindPreview();
+    });
+    $('spStart').addEventListener('input', updateRemindPreview);
+    $('spEnd').addEventListener('change', () => {
+      const s = toMin($('spStart').value);
+      const e = toMin($('spEnd').value);
+      selectedDurMin = (s >= 0 && e > s) ? (e - s) : 0;
+      document.querySelectorAll('.dur-pill[data-mins]').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.mins) === selectedDurMin);
+      });
+    });
+    $('spDate').addEventListener('change', renderBookBusyList);
+
+    // Optional Reminder Switch & Prior-Time Controls
+    $('spRemindToggle').addEventListener('change', () => {
+      setReminderToggleUI($('spRemindToggle').checked);
+    });
+    document.querySelectorAll('.rem-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('spRemindMin').value = btn.dataset.rem;
+        syncRemPills(btn.dataset.rem);
+        updateRemindPreview();
+      });
+    });
+    $('spRemindMin').addEventListener('input', () => {
+      syncRemPills($('spRemindMin').value);
+      updateRemindPreview();
+    });
 
     // Calendar Controls
     $('calPrevBtn').addEventListener('click', () => shiftCalMonth(-1));
@@ -1193,45 +1419,72 @@
     });
     $('calBookDayBtn').addEventListener('click', () => {
       ensureCalInit();
-      $('bkDate').value = selectedCalDate;
+      $('spDate').value = selectedCalDate;
+      setReminderToggleUI(false);
       switchTab('book');
-      $('bkPerson').focus();
+      $('spPerson').focus();
     });
-    $('calMeetingDayBtn').addEventListener('click', () => {
+    $('calRemindDayBtn').addEventListener('click', () => {
       ensureCalInit();
-      $('mtDate').value = selectedCalDate;
-      $('bkDate').value = selectedCalDate;
+      $('spDate').value = selectedCalDate;
+      setReminderToggleUI(true);
       switchTab('book');
-      $('mtTitle').focus();
+      $('spPerson').focus();
     });
 
-    // Forms
-    $('bookingForm').addEventListener('submit', async (e) => {
+    // Unified Spot Booking Form Submit
+    $('spotForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const btn = $('bkSubmitBtn'); btn.disabled = true;
-      try {
-        await api('/api/bookings', {
-          method: 'POST',
-          body: { person: $('bkPerson').value.trim(), title: $('bkTitle').value.trim(), date: $('bkDate').value, start: $('bkStart').value, end: $('bkEnd').value, notes: $('bkNotes').value.trim() }
-        });
-        toast('Desk slot booked!');
-        $('bkTitle').value = ''; $('bkNotes').value = '';
-        await refreshState(true);
-      } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
-    });
+      const person = $('spPerson').value.trim();
+      const titleInput = $('spTitle').value.trim();
+      const title = titleInput || (person ? `${person}'s Desk Spot` : 'Desk Spot');
+      const date = $('spDate').value;
+      const start = $('spStart').value;
+      const end = $('spEnd').value;
+      const notes = $('spNotes').value.trim();
+      const withReminder = $('spRemindToggle').checked;
 
-    $('meetingForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const btn = $('mtSubmitBtn'); btn.disabled = true;
+      const sMin = toMin(start);
+      const eMin = toMin(end);
+      if (sMin < 0 || eMin < 0 || eMin <= sMin) {
+        toast('End time must be after start time', true);
+        return;
+      }
+      const durMin = eMin - sMin;
+      if (durMin < 5) {
+        toast('Minimum booking duration is 5 minutes', true);
+        return;
+      }
+      if (withReminder && durMin > 480) {
+        toast('Slots with reminder support up to 8 hours (480 min)', true);
+        return;
+      }
+
+      const btn = $('spSubmitBtn'); btn.disabled = true;
       try {
-        await api('/api/meetings', {
-          method: 'POST',
-          body: { title: $('mtTitle').value.trim(), date: $('mtDate').value, time: $('mtTime').value, durationMin: Number($('mtDuration').value) || 30, remindBeforeMin: Number($('mtRemind').value) || 10, notes: $('mtNotes').value.trim() }
-        });
-        toast('Meeting reminder added!');
-        $('mtTitle').value = ''; $('mtNotes').value = '';
+        if (withReminder) {
+          const remindBeforeMin = Math.max(0, Math.min(120, Math.round(Number($('spRemindMin').value) || 0)));
+          await api('/api/meetings', {
+            method: 'POST',
+            body: { title, date, time: start, durationMin: durMin, remindBeforeMin, notes: packMeetingNotes(person, notes) }
+          });
+          toast(`Spot booked with ${remindBeforeMin}m reminder!`);
+        } else {
+          await api('/api/bookings', {
+            method: 'POST',
+            body: { person, title, date, start, end, notes }
+          });
+          toast('Desk spot booked!');
+        }
+        $('spTitle').value = '';
+        $('spNotes').value = '';
+        setReminderToggleUI(false);
         await refreshState(true);
-      } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     // Admin Auth
@@ -1372,7 +1625,8 @@
       if (delBtn) {
         const kind = delBtn.dataset.del;
         const id = delBtn.dataset.id;
-        if (!confirm(`Delete this ${kind}?`)) return;
+        const label = kind === 'block' ? 'time block' : 'spot';
+        if (!confirm(`Delete this ${label}?`)) return;
         const url = kind === 'booking'
           ? `/api/bookings/${encodeURIComponent(id)}`
           : kind === 'meeting'
@@ -1380,7 +1634,7 @@
             : `/api/admin/blocks/${encodeURIComponent(id)}`;
         try {
           await api(url, { method: 'DELETE', auth: true });
-          toast(`${kind} deleted`);
+          toast(`${label} deleted`);
           await refreshState(true);
         } catch (err) { toast(err.message, true); }
       }
@@ -1389,20 +1643,67 @@
     $('editForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!editCtx) return;
-      const body = Object.fromEntries(new FormData(e.target).entries());
-      if (editCtx.kind === 'meeting') {
-        body.durationMin = Number(body.durationMin) || 30;
-        body.remindBeforeMin = Number(body.remindBeforeMin) || 10;
-      }
-      const url = editCtx.kind === 'booking'
-        ? `/api/bookings/${encodeURIComponent(editCtx.id)}`
-        : `/api/meetings/${encodeURIComponent(editCtx.id)}`;
+      const fd = new FormData(e.target);
+      const person = String(fd.get('person') || '').trim();
+      const rawTitle = String(fd.get('title') || '').trim();
+      const title = rawTitle || (person ? `${person}'s Desk Spot` : 'Desk Spot');
+      const date = String(fd.get('date') || '');
+      const start = String(fd.get('start') || '');
+      const end = String(fd.get('end') || '');
+      const notes = String(fd.get('notes') || '').trim();
+      const wantReminder = $('editRemindToggle').checked;
+      const remindBeforeMin = Math.max(0, Math.min(120, Math.round(Number(fd.get('remindBeforeMin')) || 0)));
+
+      const sMin = toMin(start);
+      const eMin = toMin(end);
+      if (sMin < 0 || eMin < 0 || eMin <= sMin) { toast('End time must be after start time', true); return; }
+      const durMin = eMin - sMin;
+      if (durMin < 5) { toast('Minimum booking duration is 5 minutes', true); return; }
+      if (wantReminder && durMin > 480) { toast('Slots with reminder support up to 8 hours (480 min)', true); return; }
+
       try {
-        await api(url, { method: 'PUT', auth: true, body });
+        if (wantReminder === editCtx.hasReminder) {
+          if (wantReminder) {
+            await api(`/api/meetings/${encodeURIComponent(editCtx.id)}`, {
+              method: 'PUT', auth: true,
+              body: { title, date, time: start, durationMin: durMin, remindBeforeMin, notes: packMeetingNotes(person, notes) }
+            });
+          } else {
+            await api(`/api/bookings/${encodeURIComponent(editCtx.id)}`, {
+              method: 'PUT', auth: true,
+              body: { person, title, date, start, end, notes }
+            });
+          }
+        } else {
+          // Converted Reminder ON <-> OFF: delete old first to prevent 409 overlap, restore on failure
+          const backup = buildEditBackupPayload(editCtx);
+          const delUrl = editCtx.kind === 'meeting'
+            ? `/api/meetings/${encodeURIComponent(editCtx.id)}`
+            : `/api/bookings/${encodeURIComponent(editCtx.id)}`;
+          await api(delUrl, { method: 'DELETE', auth: true });
+          try {
+            if (wantReminder) {
+              await api('/api/meetings', {
+                method: 'POST',
+                body: { title, date, time: start, durationMin: durMin, remindBeforeMin, notes: packMeetingNotes(person, notes) }
+              });
+            } else {
+              await api('/api/bookings', {
+                method: 'POST',
+                body: { person, title, date, start, end, notes }
+              });
+            }
+          } catch (createErr) {
+            await api(backup.url, { method: 'POST', body: backup.body }).catch(() => {});
+            throw createErr;
+          }
+        }
         $('editModal').classList.add('hidden');
-        toast('Changes saved');
+        toast('Spot updated');
         await refreshState(true);
-      } catch (err) { toast(err.message, true); }
+      } catch (err) {
+        toast(err.message, true);
+      }
     });
   }
 
