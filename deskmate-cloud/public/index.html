@@ -58,6 +58,14 @@
           <span>Book</span>
         </button>
 
+        <button class="nav-tab" data-tab="calendar" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+            <path d="M16 2v4M8 2v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"></path>
+          </svg>
+          <span>Calendar</span>
+        </button>
+
         <button class="nav-tab" data-tab="schedule" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>
@@ -301,7 +309,58 @@
     </main>
 
     <!-- ===================================================
-         PAGE 3: FULL SCHEDULE
+         PAGE 3: CALENDAR VIEW
+         =================================================== -->
+    <main id="page-calendar" class="tab-page">
+      <section class="cal-layout reveal">
+        <div class="glass-card cal-card">
+          <div class="cal-toolbar">
+            <div class="cal-nav">
+              <button id="calPrevBtn" class="icon-btn small" type="button" aria-label="Previous month">‹</button>
+              <h2 id="calMonthLabel" class="cal-month-title">Month Year</h2>
+              <button id="calNextBtn" class="icon-btn small" type="button" aria-label="Next month">›</button>
+            </div>
+            <div class="head-actions">
+              <button id="calTodayBtn" class="ghost-btn" type="button">Today</button>
+              <button id="calExportIcsBtn" class="secondary-btn cal-export-btn" type="button">Export .ics</button>
+            </div>
+          </div>
+
+          <div class="cal-weekdays" aria-hidden="true">
+            <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span>
+            <span>Thu</span><span>Fri</span><span>Sat</span>
+          </div>
+
+          <div id="calGrid" class="cal-grid" role="grid" aria-label="Monthly desk calendar"></div>
+
+          <div class="cal-legend">
+            <span class="leg-item"><i class="leg-dot bk"></i>Bookings</span>
+            <span class="leg-item"><i class="leg-dot mt"></i>Meetings</span>
+            <span class="leg-item"><i class="leg-dot bl"></i>Date Blocks</span>
+            <span class="leg-note">Daily recurring blocks appear in the day panel.</span>
+          </div>
+        </div>
+
+        <div class="glass-card cal-day-card">
+          <div class="card-head">
+            <div>
+              <h2 id="calDayHeading">Selected Day</h2>
+              <p id="calDayCount" class="card-sub">Open all day</p>
+            </div>
+          </div>
+
+          <div class="cal-day-actions">
+            <button id="calBookDayBtn" class="primary-btn cal-act-btn" type="button">+ Book This Day</button>
+            <button id="calMeetingDayBtn" class="secondary-btn cal-act-btn" type="button">+ Add Meeting</button>
+          </div>
+
+          <div id="calDayList" class="items-list mt-14"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ===================================================
+         PAGE 4: FULL SCHEDULE
          =================================================== -->
     <main id="page-schedule" class="tab-page">
       <section class="glass-card reveal">
@@ -333,7 +392,7 @@
     </main>
 
     <!-- ===================================================
-         PAGE 4: ADMIN PANEL (WITH LIVE OLED DISPLAY MIRROR)
+         PAGE 5: ADMIN PANEL (DISPLAY MIRROR + REPORTS)
          =================================================== -->
     <main id="page-admin" class="tab-page">
       <!-- Admin Sign-In Gate -->
@@ -347,7 +406,7 @@
           </svg>
         </div>
         <h2>Admin Control Center</h2>
-        <p class="modal-desc">Sign in to access the live ESP32-C3 OLED Display Mirror, Green/Blue LED monitor, remote B1/B2 controls, buzzer alerts, status overrides, and blackout blocks.</p>
+        <p class="modal-desc">Sign in to access the live ESP32-C3 OLED Display Mirror, Green/Blue LED monitor, remote B1/B2 controls, buzzer alerts, PDF &amp; Excel reports, status overrides, and blackout blocks.</p>
         <form id="adminLoginForm" class="dm-form">
           <label>Username
             <input id="adminUser" type="text" placeholder="admin" value="admin" required />
@@ -376,7 +435,6 @@
           </div>
 
           <div class="mirror-layout">
-            <!-- Realistic Enclosure Bezel -->
             <div class="oled-bezel-lg">
               <div class="oled-top-leds">
                 <span class="hw-label">ESP32-C3 · SSD1306 128×64</span>
@@ -418,7 +476,6 @@
               </div>
             </div>
 
-            <!-- Animated Scenario Graphic + Controls -->
             <div class="mirror-side">
               <div class="anim-stage-card">
                 <div id="oledAnimStage" class="anim-icon-box" aria-hidden="true"></div>
@@ -429,7 +486,6 @@
                 </div>
               </div>
 
-              <!-- Scenario Preview Switcher -->
               <div class="sim-bar" role="group" aria-label="Preview display scenario">
                 <button type="button" class="sim-btn active" data-sim="live">Live</button>
                 <button type="button" class="sim-btn" data-sim="FREE">Free</button>
@@ -440,7 +496,6 @@
                 <button type="button" class="sim-btn" data-sim="BLOCKED">Blocked</button>
               </div>
 
-              <!-- Remote B1 / B2 Hardware Session Actions -->
               <div class="remote-box">
                 <div class="adm-sec-title">Remote Hardware Buttons (B1 / B2)</div>
                 <div class="session-grid">
@@ -453,7 +508,6 @@
             </div>
           </div>
 
-          <!-- Hardware Telemetry Strip -->
           <div class="hw-telemetry-grid">
             <div class="tel-tile"><span>Firmware</span><strong id="hwFw">—</strong></div>
             <div class="tel-tile"><span>IP Address</span><strong id="hwIp">—</strong></div>
@@ -464,8 +518,72 @@
           </div>
         </section>
 
-        <!-- 2) Status Override + Buzzer Control -->
-        <section class="forms-grid reveal" style="--delay:60ms">
+        <!-- 2) EXPORT & PRINT REPORTS (PDF / EXCEL / CSV) -->
+        <section class="glass-card report-card reveal" style="--delay:40ms">
+          <div class="card-head">
+            <div>
+              <h2>Export &amp; Print Reports (PDF / Excel)</h2>
+              <p class="card-sub">Generate printable A4 PDF reports or multi-sheet Excel (.xlsx) workbooks with all meeting, booking, and time-block details</p>
+            </div>
+            <span id="repMatchSummary" class="badge">0 items</span>
+          </div>
+
+          <div class="dm-form">
+            <div class="report-controls">
+              <label>Include Data
+                <select id="repScope">
+                  <option value="all">All Details (Meetings + Bookings + Blocks)</option>
+                  <option value="meetings">Meetings Only</option>
+                  <option value="bookings">Bookings Only</option>
+                  <option value="blocks">Time Blocks Only</option>
+                </select>
+              </label>
+              <label>From Date <span class="opt">(optional)</span>
+                <input id="repFromDate" type="date" />
+              </label>
+              <label>To Date <span class="opt">(optional)</span>
+                <input id="repToDate" type="date" />
+              </label>
+            </div>
+
+            <div class="preset-bar" role="group" aria-label="Quick date filters">
+              <button type="button" class="preset-btn active" data-preset="all">All Dates</button>
+              <button type="button" class="preset-btn" data-preset="today">Today</button>
+              <button type="button" class="preset-btn" data-preset="week">This Week</button>
+              <button type="button" class="preset-btn" data-preset="month">This Month</button>
+            </div>
+
+            <div class="report-actions">
+              <button id="repPrintPdfBtn" type="button" class="primary-btn report-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M6 9V2h12v7"></path>
+                  <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                  <rect x="6" y="14" width="12" height="8"></rect>
+                </svg>
+                <span>Print / Save as PDF</span>
+              </button>
+
+              <button id="repExportExcelBtn" type="button" class="secondary-btn report-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <path d="M14 2v6h6M8 13h8M8 17h8M12 13v4"></path>
+                </svg>
+                <span>Export Excel (.xlsx)</span>
+              </button>
+
+              <button id="repExportCsvBtn" type="button" class="ghost-btn tall report-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <path d="M7 10l5 5 5-5M12 15V3"></path>
+                </svg>
+                <span>Export CSV (.csv)</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3) Status Override + Buzzer Control -->
+        <section class="forms-grid reveal" style="--delay:70ms">
           <div class="glass-card">
             <div class="card-head">
               <h2>Live Status Override</h2>
@@ -510,7 +628,7 @@
           </div>
         </section>
 
-        <!-- 3) Blackout / Time Blocks Manager -->
+        <!-- 4) Blackout / Time Blocks Manager -->
         <section class="glass-card reveal" style="--delay:100ms">
           <div class="card-head">
             <h2>Date &amp; Time Blackout Blocks</h2>
@@ -545,14 +663,22 @@
           <div id="admBlocksList" class="items-list mt-14"></div>
         </section>
 
-        <!-- 4) Quick Manage Bookings & Meetings -->
-        <section class="forms-grid reveal" style="--delay:140ms">
+        <!-- 5) Quick Manage Bookings & Meetings -->
+        <section class="forms-grid reveal" style="--delay:130ms">
           <div class="glass-card">
-            <div class="card-head"><h2>Manage Bookings</h2></div>
+            <div class="card-head">
+              <h2>Manage Bookings</h2>
+            </div>
             <div id="admBookingsList" class="items-list"></div>
           </div>
           <div class="glass-card">
-            <div class="card-head"><h2>Manage Meetings</h2></div>
+            <div class="card-head">
+              <h2>Manage Meetings</h2>
+              <div class="head-actions">
+                <button id="quickMeetingsPdf" type="button" class="mini-exp-btn" title="Print all meeting details as PDF">PDF</button>
+                <button id="quickMeetingsXlsx" type="button" class="mini-exp-btn" title="Export all meeting details to Excel">Excel</button>
+              </div>
+            </div>
             <div id="admMeetingsList" class="items-list"></div>
           </div>
         </section>
@@ -577,6 +703,9 @@
       </form>
     </div>
   </div>
+
+  <!-- Dedicated Print / Save-as-PDF Report Container -->
+  <div id="printReport" class="print-report" aria-hidden="true"></div>
 
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
 
