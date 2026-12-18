@@ -449,8 +449,40 @@ function parseRoute(req) {
   } else {
     rawRoute = u.searchParams.get('route') || u.pathname.replace(/^\/api\/?/, '');
   }
-  return String(rawRoute || '').replace(/^\/+|\/+$/g, '');
+  const clean = String(rawRoute || '').replace(/^\/+|\/+$/g, '');
+
+  const routeMap = {
+    'device-sync': 'device/sync',
+    'admin-login': 'admin/login',
+    'admin-blocks': 'admin/blocks',
+    'admin-block': 'admin/blocks',
+    'admin-status': 'admin/status',
+    'admin-buzzer': 'admin/buzzer',
+    'admin-session-action': 'admin/session-action',
+    'session-action': 'admin/session-action',
+    'booking': 'bookings',
+    'meeting': 'meetings'
+  };
+
+  let mapped = routeMap[clean] || clean;
+  if (mapped.indexOf('admin-blocks/') === 0) {
+    mapped = 'admin/blocks/' + mapped.slice('admin-blocks/'.length);
+  } else if (mapped.indexOf('admin-block/') === 0) {
+    mapped = 'admin/blocks/' + mapped.slice('admin-block/'.length);
+  }
+
+  const qId = (req.query && req.query.id) || u.searchParams.get('id') || '';
+  const idStr = Array.isArray(qId) ? String(qId[0] || '') : String(qId || '');
+  const method = String(req.method || 'GET').toUpperCase();
+  if (idStr && (method === 'PUT' || method === 'DELETE')) {
+    if (mapped === 'bookings' || mapped === 'meetings' || mapped === 'admin/blocks') {
+      mapped = mapped + '/' + encodeURIComponent(idStr);
+    }
+  }
+
+  return mapped;
 }
+
 
 async function parseBody(req) {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
