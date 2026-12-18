@@ -4,6 +4,7 @@
   'use strict';
 
   const COLOMBO_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+  const CHECKIN_EARLY_SEC = 900;
   const TOKEN_KEY = 'dm_admin_token_v2';
   const THEME_KEY = 'dm_theme_v2';
   const RING_CIRC = 2 * Math.PI * 92;
@@ -443,6 +444,7 @@
       if (sEp > now.epochSec) {
         const display = sp.person && sp.person !== sp.title ? `${sp.person} — ${sp.title}` : sp.title;
         upcoming.push({
+          id: sp.id,
           kind: sp.hasReminder ? 'reminder' : 'spot',
           title: display,
           start: sp.start,
@@ -519,6 +521,26 @@
     banner.classList.add('hidden');
   }
 
+  function isSessionMatched(ds, now, active, next) {
+    if (!ds) return false;
+    if (active && (active.kind === 'booking' || active.kind === 'meeting')) {
+      if (ds.activeId && active.id) return ds.activeId === active.id;
+      return !active.id && ds.activeKind === active.kind;
+    }
+    const isPreStart = Boolean(
+      !active &&
+      next &&
+      next.kind === 'spot' &&
+      next.startEp > now.epochSec &&
+      (next.startEp - now.epochSec) <= CHECKIN_EARLY_SEC
+    );
+    if (isPreStart) {
+      if (ds.activeId && next.id) return ds.activeId === next.id;
+      return !next.id && ds.activeKind === 'booking';
+    }
+    return false;
+  }
+
   /* ---------- Render Hero & Admin OLED Mirror ---------- */
   function renderLive() {
     const now = colomboNow();
@@ -529,14 +551,30 @@
     const { active, next, spots } = computeLive(state);
     updateReminderBanner(now, spots);
 
-    // Respect backend status; returns FREE automatically when active slot ends
-    const eff = String(state.effectiveStatus || state.deskStatus || 'FREE').toUpperCase();
+    const ds = state.deviceSession || {};
+    const hasSession = Boolean(
+      ds.activeId ||
+      (ds.activeKind && ds.activeKind !== 'none') ||
+      ds.arrived ||
+      ds.tempOut ||
+      Number(ds.tempOutCount) > 0
+    );
+    const hasStaleSessionNote = /^(Arrived at |Temp out since |Returned at )/i.test(String(state.statusNote || '').trim());
+    const sessionMatches = isSessionMatched(ds, now, active, next);
+    const liveDs = sessionMatches
+      ? ds
+      : { arrived: false, tempOut: false, tempOutCount: 0, lastEnded: ds.lastEnded, lastEventId: ds.lastEventId };
+
+    // Flip straight to FREE when the booked slot completes
+    let eff = String(state.effectiveStatus || state.deskStatus || 'FREE').toUpperCase();
+    if (!active && !sessionMatches && (hasSession || hasStaleSessionNote)) {
+      eff = 'FREE';
+    }
     document.documentElement.setAttribute('data-status', eff);
 
     const mouth = $('faceMouth');
     if (mouth) mouth.setAttribute('d', MOUTH_PATHS[eff] || MOUTH_PATHS.FREE);
 
-    const ds = state.deviceSession || {};
     if ($('heroStatusLabel')) $('heroStatusLabel').textContent = eff === 'MEETING' ? 'REMINDER' : eff;
 
     const headlines = {
@@ -559,10 +597,10 @@
     const metaRow = $('heroSessionMeta');
     if (metaRow) {
       const chips = [];
-      if (active && active.kind === 'booking' && ds.arrived) chips.push('<span class="badge">ARRIVED (B1)</span>');
+      if (active && active.kind === 'booking' && liveDs.arrived) chips.push('<span class="badge">ARRIVED (B1)</span>');
       if (active && active.kind === 'meeting') chips.push('<span class="badge purple">REMINDER ON</span>');
-      if (ds.tempOut) chips.push('<span class="badge blue">TEMP OUT</span>');
-      if (ds.tempOutCount > 0) chips.push(`<span class="badge ended">TEMP OUT ×${Number(ds.tempOutCount)}</span>`);
+      if (liveDs.tempOut) chips.push('<span class="badge blue">TEMP OUT</span>');
+      if (liveDs.tempOutCount > 0) chips.push(`<span class="badge ended">TEMP OUT ×${Number(liveDs.tempOutCount)}</span>`);
       metaRow.innerHTML = chips.join('');
       metaRow.classList.toggle('hidden', chips.length === 0);
     }
@@ -607,17 +645,19 @@
     if ($('devicePillText')) $('devicePillText').textContent = online ? 'Device Online' : 'Device Offline';
     if ($('kpiSyncAgo')) $('kpiSyncAgo').textContent = fmtAgo(state.lastDeviceSync);
 
-    renderOledMirror(now, eff, active, ds, online, ringProg, ringTxt);
+    renderOledMirror(now, eff, active, next, liveDs, online, ringProg, ringTxt);
   }
 
-  function renderOledMirror(now, eff, active, ds, online, liveProg, liveRingTxt) {
+  function renderOledMirror(now, eff, active, next, ds, online, liveProg, liveRingTxt) {
     if (!$('oledScreen')) return;
     $('oledTime').textContent = now.hm;
 
     let scenario = 'FREE';
-    let l1 = state.oledLine1 || eff;
-    let l2 = state.oledLine2 || 'Available now';
-    let l3 = state.oledLine3 || 'No events';
+    let l1 = (!active && eff === 'FREE') ? 'DESK FREE' : (state.oledLine1 || eff);
+    let l2 = (!active && eff === 'FREE') ? 'Available now' : (state.oledLine2 || 'Available now');
+    let l3 = (!active && eff === 'FREE')
+      ? (next ? `NEXT ${next.start} ${next.title}` : 'NO MORE EVENTS')
+      : (state.oledLine3 || 'No events');
     let rProg = liveProg;
     let rTxt = eff === 'AWAY' ? 'OUT' : liveRingTxt;
     let footer = 'B1:BOOK   HOLD B1:1H';
