@@ -313,6 +313,7 @@
          =================================================== -->
     <main id="page-calendar" class="tab-page">
       <section class="cal-layout reveal">
+        <!-- Monthly Grid Card -->
         <div class="glass-card cal-card">
           <div class="cal-toolbar">
             <div class="cal-nav">
@@ -341,6 +342,7 @@
           </div>
         </div>
 
+        <!-- Selected Day Panel -->
         <div class="glass-card cal-day-card">
           <div class="card-head">
             <div>
@@ -392,7 +394,7 @@
     </main>
 
     <!-- ===================================================
-         PAGE 5: ADMIN PANEL (DISPLAY MIRROR + REPORTS)
+         PAGE 5: ADMIN PANEL (OLED MIRROR + PDF / EXCEL REPORTS)
          =================================================== -->
     <main id="page-admin" class="tab-page">
       <!-- Admin Sign-In Gate -->
@@ -406,7 +408,7 @@
           </svg>
         </div>
         <h2>Admin Control Center</h2>
-        <p class="modal-desc">Sign in to access the live ESP32-C3 OLED Display Mirror, Green/Blue LED monitor, remote B1/B2 controls, buzzer alerts, PDF &amp; Excel reports, status overrides, and blackout blocks.</p>
+        <p class="modal-desc">Sign in to access the live ESP32-C3 OLED Display Mirror, Green/Blue LED monitor, remote B1/B2 controls, buzzer alerts, status overrides, blackout blocks, and PDF / Excel reports.</p>
         <form id="adminLoginForm" class="dm-form">
           <label>Username
             <input id="adminUser" type="text" placeholder="admin" value="admin" required />
@@ -430,6 +432,7 @@
             </div>
             <div class="head-actions">
               <span id="previewModeBadge" class="badge">LIVE SYNC</span>
+              <button id="jumpReportsBtn" class="ghost-btn" type="button">PDF / Excel ↓</button>
               <button id="adminLogoutBtn" class="ghost-btn" type="button">Sign Out</button>
             </div>
           </div>
@@ -518,72 +521,8 @@
           </div>
         </section>
 
-        <!-- 2) EXPORT & PRINT REPORTS (PDF / EXCEL / CSV) -->
-        <section class="glass-card report-card reveal" style="--delay:40ms">
-          <div class="card-head">
-            <div>
-              <h2>Export &amp; Print Reports (PDF / Excel)</h2>
-              <p class="card-sub">Generate printable A4 PDF reports or multi-sheet Excel (.xlsx) workbooks with all meeting, booking, and time-block details</p>
-            </div>
-            <span id="repMatchSummary" class="badge">0 items</span>
-          </div>
-
-          <div class="dm-form">
-            <div class="report-controls">
-              <label>Include Data
-                <select id="repScope">
-                  <option value="all">All Details (Meetings + Bookings + Blocks)</option>
-                  <option value="meetings">Meetings Only</option>
-                  <option value="bookings">Bookings Only</option>
-                  <option value="blocks">Time Blocks Only</option>
-                </select>
-              </label>
-              <label>From Date <span class="opt">(optional)</span>
-                <input id="repFromDate" type="date" />
-              </label>
-              <label>To Date <span class="opt">(optional)</span>
-                <input id="repToDate" type="date" />
-              </label>
-            </div>
-
-            <div class="preset-bar" role="group" aria-label="Quick date filters">
-              <button type="button" class="preset-btn active" data-preset="all">All Dates</button>
-              <button type="button" class="preset-btn" data-preset="today">Today</button>
-              <button type="button" class="preset-btn" data-preset="week">This Week</button>
-              <button type="button" class="preset-btn" data-preset="month">This Month</button>
-            </div>
-
-            <div class="report-actions">
-              <button id="repPrintPdfBtn" type="button" class="primary-btn report-btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M6 9V2h12v7"></path>
-                  <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-                  <rect x="6" y="14" width="12" height="8"></rect>
-                </svg>
-                <span>Print / Save as PDF</span>
-              </button>
-
-              <button id="repExportExcelBtn" type="button" class="secondary-btn report-btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                  <path d="M14 2v6h6M8 13h8M8 17h8M12 13v4"></path>
-                </svg>
-                <span>Export Excel (.xlsx)</span>
-              </button>
-
-              <button id="repExportCsvBtn" type="button" class="ghost-btn tall report-btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                  <path d="M7 10l5 5 5-5M12 15V3"></path>
-                </svg>
-                <span>Export CSV (.csv)</span>
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <!-- 3) Status Override + Buzzer Control -->
-        <section class="forms-grid reveal" style="--delay:70ms">
+        <!-- 2) Status Override + Buzzer Control -->
+        <section class="forms-grid reveal" style="--delay:50ms">
           <div class="glass-card">
             <div class="card-head">
               <h2>Live Status Override</h2>
@@ -628,8 +567,89 @@
           </div>
         </section>
 
+        <!-- 3) REPORTS & EXPORT (PRINT PDF / EXCEL .XLSX / CSV) -->
+        <section id="adminReportsCard" class="glass-card report-card reveal" style="--delay:80ms">
+          <div class="card-head">
+            <div>
+              <h2>Reports &amp; Export (PDF / Excel)</h2>
+              <p class="card-sub">Export all meeting details, desk bookings, time blocks, and hardware status as a printable PDF report or multi-sheet Excel workbook.</p>
+            </div>
+            <span id="rptPreviewStats" class="badge blue">0 meetings · 0 bookings · 0 blocks</span>
+          </div>
+
+          <div class="report-controls">
+            <div class="dm-form">
+              <div class="field-row three">
+                <label>Date Scope
+                  <select id="rptScope">
+                    <option value="all">All Records</option>
+                    <option value="today">Today Only</option>
+                    <option value="month">Current / Calendar Month</option>
+                    <option value="upcoming">Upcoming (Today Onward)</option>
+                    <option value="range">Custom Date Range</option>
+                  </select>
+                </label>
+                <label id="rptFromWrap" class="hidden">From Date
+                  <input id="rptFrom" type="date" />
+                </label>
+                <label id="rptToWrap" class="hidden">To Date
+                  <input id="rptTo" type="date" />
+                </label>
+              </div>
+
+              <div class="rpt-checks">
+                <label class="checkbox-line">
+                  <input id="rptIncMeetings" type="checkbox" checked />
+                  <span>Meetings (with duration, reminders &amp; notes)</span>
+                </label>
+                <label class="checkbox-line">
+                  <input id="rptIncBookings" type="checkbox" checked />
+                  <span>Desk Bookings</span>
+                </label>
+                <label class="checkbox-line">
+                  <input id="rptIncBlocks" type="checkbox" checked />
+                  <span>Time Blocks</span>
+                </label>
+                <label class="checkbox-line">
+                  <input id="rptIncSummary" type="checkbox" checked />
+                  <span>Summary &amp; ESP32 Snapshot</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="rpt-actions">
+              <button id="rptPrintBtn" type="button" class="primary-btn rpt-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M6 9V2h12v7"></path>
+                  <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                  <rect x="6" y="14" width="12" height="8"></rect>
+                </svg>
+                <span>Print / Save PDF</span>
+              </button>
+
+              <button id="rptExcelBtn" type="button" class="secondary-btn rpt-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <path d="M14 2v6h6M8 13h8M8 17h8M10 9H8"></path>
+                </svg>
+                <span>Download Excel (.xlsx)</span>
+              </button>
+
+              <button id="rptCsvBtn" type="button" class="ghost-btn tall rpt-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>Download CSV (.csv)</span>
+              </button>
+            </div>
+          </div>
+          <p class="rpt-hint">Tip: In the Print dialog, choose <strong>Save as PDF</strong> (works cleanly in Dark or Light mode). The <strong>.xlsx</strong> workbook opens directly in Microsoft Excel with separate tabs for <code>Summary</code>, <code>Meetings</code>, <code>Bookings</code>, and <code>Time Blocks</code>.</p>
+        </section>
+
         <!-- 4) Blackout / Time Blocks Manager -->
-        <section class="glass-card reveal" style="--delay:100ms">
+        <section class="glass-card reveal" style="--delay:110ms">
           <div class="card-head">
             <h2>Date &amp; Time Blackout Blocks</h2>
             <span class="head-hint">Blocks prevent new bookings during locked hours</span>
@@ -664,20 +684,15 @@
         </section>
 
         <!-- 5) Quick Manage Bookings & Meetings -->
-        <section class="forms-grid reveal" style="--delay:130ms">
+        <section class="forms-grid reveal" style="--delay:140ms">
           <div class="glass-card">
-            <div class="card-head">
-              <h2>Manage Bookings</h2>
-            </div>
+            <div class="card-head"><h2>Manage Bookings</h2></div>
             <div id="admBookingsList" class="items-list"></div>
           </div>
           <div class="glass-card">
             <div class="card-head">
               <h2>Manage Meetings</h2>
-              <div class="head-actions">
-                <button id="quickMeetingsPdf" type="button" class="mini-exp-btn" title="Print all meeting details as PDF">PDF</button>
-                <button id="quickMeetingsXlsx" type="button" class="mini-exp-btn" title="Export all meeting details to Excel">Excel</button>
-              </div>
+              <button id="quickPrintMeetingsBtn" class="ghost-btn" type="button">Print Meetings PDF</button>
             </div>
             <div id="admMeetingsList" class="items-list"></div>
           </div>
@@ -685,6 +700,9 @@
       </div>
     </main>
   </div>
+
+  <!-- Dedicated Printable PDF Report Sheet (visible only when printing) -->
+  <section id="printReport" class="print-report" aria-hidden="true"></section>
 
   <!-- Edit Booking / Meeting Modal -->
   <div id="editModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
@@ -703,9 +721,6 @@
       </form>
     </div>
   </div>
-
-  <!-- Dedicated Print / Save-as-PDF Report Container -->
-  <div id="printReport" class="print-report" aria-hidden="true"></div>
 
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
 
