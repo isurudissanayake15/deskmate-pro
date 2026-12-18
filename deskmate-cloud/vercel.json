@@ -1,41 +1,10 @@
 {
-  "version": 2,
   "rewrites": [
-    { "source": "/api/health", "destination": "/api/desk?route=health" },
     { "source": "/api/state", "destination": "/api/desk?route=state" },
-    { "source": "/api/device/sync", "destination": "/api/desk?route=device-sync" },
+    { "source": "/api/health", "destination": "/api/desk?route=health" },
     { "source": "/api/bookings", "destination": "/api/desk?route=bookings" },
-    { "source": "/api/bookings/:id", "destination": "/api/desk?route=bookings&id=:id" },
-    { "source": "/api/meetings", "destination": "/api/desk?route=meetings" },
-    { "source": "/api/meetings/:id", "destination": "/api/desk?route=meetings&id=:id" },
-    { "source": "/api/admin/login", "destination": "/api/desk?route=admin-login" },
-    { "source": "/api/admin/logout", "destination": "/api/desk?route=admin-logout" },
-    { "source": "/api/admin/verify", "destination": "/api/desk?route=admin-verify" },
-    { "source": "/api/admin/status", "destination": "/api/desk?route=admin-status" },
-    { "source": "/api/admin/blocks", "destination": "/api/desk?route=admin-blocks" },
-    { "source": "/api/admin/blocks/:id", "destination": "/api/desk?route=admin-blocks&id=:id" },
-    { "source": "/api/admin/buzzer", "destination": "/api/desk?route=admin-buzzer" },
-    { "source": "/api/admin/clear", "destination": "/api/desk?route=admin-clear" },
-    { "source": "/book", "destination": "/index.html" },
-    { "source": "/bookings", "destination": "/index.html" },
-    { "source": "/overview", "destination": "/index.html" },
-    { "source": "/calendar", "destination": "/index.html" },
-    { "source": "/meetings", "destination": "/index.html" },
-    { "source": "/admin", "destination": "/index.html" }
-  ],
-  "headers": [
-    {
-      "source": "/api/(.*)",
-      "headers": [
-        { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, proxy-revalidate" },
-        { "key": "Pragma", "value": "no-cache" }
-      ]
-    },
-    {
-      "source": "/(index\\.html|styles\\.css|oled-mirror\\.js|app\\.js)",
-      "headers": [
-        { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
-      ]
-    }
+    { "source": "/api/bookings/:id", "destination": "/api/desk?route=bookings/:id" },
+    { "source": "/api/device/sync", "destination": "/api/desk?route=device/sync" },
+    { "source": "/api/admin/:path*", "destination": "/api/desk?route=admin/:path*" }
   ]
 }
