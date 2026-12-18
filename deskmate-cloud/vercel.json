@@ -4,6 +4,8 @@
     { "source": "/api/health", "destination": "/api/desk?route=health" },
     { "source": "/api/bookings", "destination": "/api/desk?route=bookings" },
     { "source": "/api/bookings/:id", "destination": "/api/desk?route=bookings/:id" },
+    { "source": "/api/meetings", "destination": "/api/desk?route=meetings" },
+    { "source": "/api/meetings/:id", "destination": "/api/desk?route=meetings/:id" },
     { "source": "/api/device/sync", "destination": "/api/desk?route=device/sync" },
     { "source": "/api/admin/:path*", "destination": "/api/desk?route=admin/:path*" }
   ]
