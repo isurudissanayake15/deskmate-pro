@@ -96,13 +96,16 @@
       </div>
     </header>
 
-    <!-- Meeting Reminder Banner -->
+    <!-- Spot Reminder Alert Banner -->
     <div id="reminderBanner" class="reminder-banner hidden" role="alert">
-      <div class="reminder-pulse"></div>
-      <div>
-        <strong>Upcoming Meeting Reminder</strong>
-        <div id="reminderText">—</div>
+      <div class="reminder-banner-left">
+        <div class="reminder-pulse"></div>
+        <div>
+          <strong id="reminderTitle">Upcoming Spot Reminder</strong>
+          <div id="reminderText">—</div>
+        </div>
       </div>
+      <button id="reminderDismissBtn" class="ghost-btn rem-dismiss" type="button">Dismiss</button>
     </div>
 
     <!-- ===================================================
@@ -157,7 +160,7 @@
         <div class="hero-center">
           <div class="hero-eyebrow">LIVE DESK STATUS</div>
           <h1 id="heroHeadline" class="hero-title">Desk is Free</h1>
-          <p id="heroSubtitle" class="hero-sub">Available right now — reserve a slot or press B1 on the desk unit.</p>
+          <p id="heroSubtitle" class="hero-sub">Available right now — book a spot online or press B1 on the desk unit. It returns to Free automatically when your slot ends.</p>
 
           <div id="heroSessionMeta" class="session-badge-row hidden"></div>
 
@@ -169,13 +172,13 @@
 
             <div class="next-slot">
               <span class="next-tag">NEXT</span>
-              <span id="heroNextText">No upcoming events scheduled</span>
+              <span id="heroNextText">No upcoming spots booked</span>
             </div>
           </div>
 
           <div class="hero-cta-row">
-            <button id="goBookBtn" class="primary-btn" type="button">Book a Slot</button>
-            <button id="goMeetingBtn" class="secondary-btn" type="button">Add Meeting</button>
+            <button id="goBookBtn" class="primary-btn" type="button">Book a Spot</button>
+            <button id="goCalBtn" class="secondary-btn" type="button">Open Calendar</button>
             <button id="goScheduleBtn" class="ghost-btn tall" type="button">View Schedule</button>
           </div>
         </div>
@@ -183,12 +186,12 @@
 
       <section class="kpi-strip reveal" style="--delay:90ms">
         <div class="kpi-card">
-          <span class="kpi-label">Bookings</span>
-          <strong id="kpiBookings" class="kpi-val">0</strong>
+          <span class="kpi-label">Booked Spots</span>
+          <strong id="kpiSpots" class="kpi-val">0</strong>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Meetings</span>
-          <strong id="kpiMeetings" class="kpi-val">0</strong>
+          <span class="kpi-label">With Reminder</span>
+          <strong id="kpiReminders" class="kpi-val">0</strong>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Time Blocks</span>
@@ -204,7 +207,7 @@
         <div class="card-head">
           <div>
             <h2>Today's Agenda</h2>
-            <p class="card-sub">Bookings, meetings, and active blocks for today (Asia/Colombo)</p>
+            <p class="card-sub">Booked spots, reminders, and active blocks for today (Asia/Colombo)</p>
           </div>
           <div class="head-actions">
             <button id="overviewRefreshBtn" class="ghost-btn" type="button">↻ Refresh</button>
@@ -215,13 +218,16 @@
     </main>
 
     <!-- ===================================================
-         PAGE 2: BOOK & SCHEDULE MEETING
+         PAGE 2: UNIFIED BOOK A SPOT (+ OPTIONAL REMINDER)
          =================================================== -->
     <main id="page-book" class="tab-page">
-      <section class="forms-grid reveal">
+      <section class="book-layout reveal">
         <div class="glass-card">
           <div class="card-head">
-            <h2>Book Desk</h2>
+            <div>
+              <h2>Book a Desk Spot</h2>
+              <p class="card-sub">Desk turns Free automatically when your booked time finishes</p>
+            </div>
             <div class="dur-pills" role="group" aria-label="Quick duration">
               <button type="button" class="dur-pill" data-mins="30">30m</button>
               <button type="button" class="dur-pill active" data-mins="60">1h</button>
@@ -229,72 +235,84 @@
               <button type="button" class="dur-pill" data-mins="240">4h</button>
             </div>
           </div>
-          <form id="bookingForm" class="dm-form" autocomplete="off">
+
+          <form id="spotForm" class="dm-form" autocomplete="off">
             <div class="field-row">
               <label>Your Name
-                <input id="bkPerson" type="text" placeholder="e.g. Isuru" required />
+                <input id="spPerson" type="text" placeholder="e.g. Isuru" required />
               </label>
-              <label>Purpose / Title
-                <input id="bkTitle" type="text" placeholder="e.g. Lab Report Work" required />
+              <label>Purpose / Label <span class="opt">(optional)</span>
+                <input id="spTitle" type="text" placeholder="e.g. Lab Work, Study, Call" />
               </label>
             </div>
+
             <div class="field-row three">
               <label>Date
-                <input id="bkDate" type="date" required />
+                <input id="spDate" type="date" required />
               </label>
-              <label>Start
-                <input id="bkStart" type="time" required />
+              <label>Start Time
+                <input id="spStart" type="time" required />
               </label>
-              <label>End
-                <input id="bkEnd" type="time" required />
+              <label>End Time
+                <input id="spEnd" type="time" required />
               </label>
             </div>
+
             <label>Notes <span class="opt">(optional)</span>
-              <input id="bkNotes" type="text" placeholder="Shown on web & desk status" />
+              <input id="spNotes" type="text" placeholder="Shown on web schedule & reports" />
             </label>
-            <button id="bkSubmitBtn" type="submit" class="primary-btn">Reserve Desk Slot</button>
+
+            <!-- Optional Reminder Box -->
+            <div class="remind-box">
+              <label class="switch-row" for="spRemindToggle">
+                <span class="switch-copy">
+                  <strong class="switch-title">Add reminder alert</strong>
+                  <span class="switch-sub">Optional alert before your spot starts &amp; ESP32 buzzer</span>
+                </span>
+                <span class="switch-wrap">
+                  <input id="spRemindToggle" type="checkbox" class="switch-input" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </span>
+              </label>
+
+              <div id="spRemindOptions" class="remind-options hidden">
+                <div class="rem-pills-row">
+                  <span class="rem-label">Remind before:</span>
+                  <div class="dur-pills" role="group" aria-label="Reminder time before start">
+                    <button type="button" class="rem-pill" data-rem="0">At start</button>
+                    <button type="button" class="rem-pill" data-rem="5">5m</button>
+                    <button type="button" class="rem-pill active" data-rem="10">10m</button>
+                    <button type="button" class="rem-pill" data-rem="15">15m</button>
+                    <button type="button" class="rem-pill" data-rem="30">30m</button>
+                  </div>
+                </div>
+
+                <div class="field-row">
+                  <label>Custom minutes before (0–120)
+                    <input id="spRemindMin" type="number" min="0" max="120" value="10" />
+                  </label>
+                  <div class="rem-preview-box">
+                    <span class="rem-preview-tag">ALERT TIME</span>
+                    <strong id="spRemindPreview" class="mono">—</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <button id="spSubmitBtn" type="submit" class="primary-btn">Book Desk Spot</button>
           </form>
         </div>
 
         <div class="glass-card">
           <div class="card-head">
-            <h2>Schedule Meeting</h2>
-            <span class="head-hint">Triggers ESP32 reminder buzzer</span>
+            <div>
+              <h2>Reserved on Selected Date</h2>
+              <p class="card-sub">Overlapping times are automatically blocked</p>
+            </div>
+            <span id="bookBusyDateLabel" class="mono muted-tag">Today</span>
           </div>
-          <form id="meetingForm" class="dm-form" autocomplete="off">
-            <label>Meeting Title
-              <input id="mtTitle" type="text" placeholder="e.g. Supervisor Sync" required />
-            </label>
-            <div class="field-row three">
-              <label>Date
-                <input id="mtDate" type="date" required />
-              </label>
-              <label>Time
-                <input id="mtTime" type="time" required />
-              </label>
-              <label>Duration (min)
-                <input id="mtDuration" type="number" min="5" max="480" value="30" required />
-              </label>
-            </div>
-            <div class="field-row">
-              <label>Remind Before (min)
-                <input id="mtRemind" type="number" min="0" max="120" value="10" required />
-              </label>
-              <label>Notes <span class="opt">(optional)</span>
-                <input id="mtNotes" type="text" placeholder="Room / link / topic" />
-              </label>
-            </div>
-            <button id="mtSubmitBtn" type="submit" class="secondary-btn">Add Meeting Reminder</button>
-          </form>
+          <div id="bookBusyList" class="items-list"></div>
         </div>
-      </section>
-
-      <section class="glass-card reveal" style="--delay:70ms">
-        <div class="card-head">
-          <h2>Reserved Slots on Selected Date</h2>
-          <span id="bookBusyDateLabel" class="mono muted-tag">Today</span>
-        </div>
-        <div id="bookBusyList" class="items-list"></div>
       </section>
     </main>
 
@@ -324,8 +342,8 @@
           <div id="calGrid" class="cal-grid" role="grid" aria-label="Monthly desk calendar"></div>
 
           <div class="cal-legend">
-            <span class="leg-item"><i class="leg-dot bk"></i>Bookings</span>
-            <span class="leg-item"><i class="leg-dot mt"></i>Meetings</span>
+            <span class="leg-item"><i class="leg-dot bk"></i>Spots</span>
+            <span class="leg-item"><i class="leg-dot mt"></i>With Reminder</span>
             <span class="leg-item"><i class="leg-dot bl"></i>Date Blocks</span>
             <span class="leg-note">Daily recurring blocks appear in the day panel.</span>
           </div>
@@ -340,8 +358,8 @@
           </div>
 
           <div class="cal-day-actions">
-            <button id="calBookDayBtn" class="primary-btn cal-act-btn" type="button">+ Book This Day</button>
-            <button id="calMeetingDayBtn" class="secondary-btn cal-act-btn" type="button">+ Add Meeting</button>
+            <button id="calBookDayBtn" class="primary-btn cal-act-btn" type="button">+ Book Spot</button>
+            <button id="calRemindDayBtn" class="secondary-btn cal-act-btn" type="button">+ Spot w/ Reminder</button>
           </div>
 
           <div id="calDayList" class="items-list mt-14"></div>
@@ -350,17 +368,14 @@
     </main>
 
     <!-- ===================================================
-         PAGE 4: SCHEDULE
+         PAGE 4: SCHEDULE (UNIFIED SPOTS + BLOCKS)
          =================================================== -->
     <main id="page-schedule" class="tab-page">
       <section class="glass-card reveal">
         <div class="tabs-bar">
           <div class="tab-group" role="tablist">
-            <button class="subtab-btn active" data-subtab="bookings" role="tab" type="button">
-              Bookings <span id="countBookings" class="tab-count">0</span>
-            </button>
-            <button class="subtab-btn" data-subtab="meetings" role="tab" type="button">
-              Meetings <span id="countMeetings" class="tab-count">0</span>
+            <button class="subtab-btn active" data-subtab="spots" role="tab" type="button">
+              All Spots <span id="countSpots" class="tab-count">0</span>
             </button>
             <button class="subtab-btn" data-subtab="blocks" role="tab" type="button">
               Time Blocks <span id="countBlocks" class="tab-count">0</span>
@@ -369,11 +384,13 @@
           <button id="scheduleRefreshBtn" class="ghost-btn" type="button">↻ Refresh</button>
         </div>
 
-        <div id="subtab-bookings" class="subtab-panel active">
-          <div id="bookingsList" class="items-list"></div>
-        </div>
-        <div id="subtab-meetings" class="subtab-panel">
-          <div id="meetingsList" class="items-list"></div>
+        <div id="subtab-spots" class="subtab-panel active">
+          <div class="filter-row" role="group" aria-label="Filter spots">
+            <button type="button" class="filter-chip active" data-filter="all">All</button>
+            <button type="button" class="filter-chip" data-filter="reminder">With Reminder</button>
+            <button type="button" class="filter-chip" data-filter="spot">Spot Only</button>
+          </div>
+          <div id="spotsList" class="items-list"></div>
         </div>
         <div id="subtab-blocks" class="subtab-panel">
           <div id="blocksList" class="items-list"></div>
@@ -395,7 +412,7 @@
           </svg>
         </div>
         <h2>Admin Control Center</h2>
-        <p class="modal-desc">Sign in to access the live ESP32-C3 OLED Display Mirror, Green/Blue LED monitor, remote B1/B2 controls, buzzer alerts, status overrides, blackout blocks, and PDF/Excel report exports.</p>
+        <p class="modal-desc">Sign in to access the live ESP32-C3 OLED Display Mirror, Green/Blue LED monitor, remote B1/B2 controls, buzzer alerts, spot &amp; reminder editing, blackout blocks, and PDF/Excel exports.</p>
         <form id="adminLoginForm" class="dm-form">
           <label>Username
             <input id="adminUser" type="text" placeholder="admin" value="admin" required />
@@ -480,7 +497,7 @@
                 <button type="button" class="sim-btn" data-sim="ARRIVE">Arrive?</button>
                 <button type="button" class="sim-btn" data-sim="OCCUPIED">In Desk</button>
                 <button type="button" class="sim-btn" data-sim="AWAY">Temp Out</button>
-                <button type="button" class="sim-btn" data-sim="MEETING">Meeting</button>
+                <button type="button" class="sim-btn" data-sim="MEETING">Reminder</button>
                 <button type="button" class="sim-btn" data-sim="BLOCKED">Blocked</button>
               </div>
 
@@ -517,7 +534,7 @@
                 <button type="button" class="status-pick" data-status="FREE">FREE</button>
                 <button type="button" class="status-pick" data-status="OCCUPIED">OCCUPIED</button>
                 <button type="button" class="status-pick" data-status="AWAY">AWAY</button>
-                <button type="button" class="status-pick" data-status="MEETING">MEETING</button>
+                <button type="button" class="status-pick" data-status="MEETING">ALERT</button>
                 <button type="button" class="status-pick" data-status="BLOCKED">BLOCKED</button>
               </div>
               <div class="field-row">
@@ -541,7 +558,7 @@
               <div class="buzz-grid">
                 <button type="button" class="buzz-btn" data-pattern="short">Short</button>
                 <button type="button" class="buzz-btn" data-pattern="double">Double</button>
-                <button type="button" class="buzz-btn" data-pattern="meeting">Meeting</button>
+                <button type="button" class="buzz-btn" data-pattern="meeting">Alert</button>
                 <button type="button" class="buzz-btn muted" data-pattern="none">Mute</button>
               </div>
               <div class="health-bar">
@@ -557,18 +574,18 @@
           <div class="card-head">
             <div>
               <h2>Reports &amp; Export (PDF / Excel / CSV)</h2>
-              <p class="card-sub">Filter meetings, bookings, and blackout blocks, then print as PDF or export to Excel</p>
+              <p class="card-sub">Filter booked spots, reminder slots, and blackout blocks, then print as PDF or export to Excel</p>
             </div>
-            <span id="expPreviewStats" class="badge blue">0 Meetings · 0 Bookings · 0 Blocks</span>
+            <span id="expPreviewStats" class="badge blue">0 Spots · 0 Blocks</span>
           </div>
 
           <div class="dm-form">
             <div class="field-row three">
               <label>Include Data
                 <select id="expScope">
-                  <option value="all">All Details (Meetings + Bookings + Blocks)</option>
-                  <option value="meetings">Meetings Only</option>
-                  <option value="bookings">Bookings Only</option>
+                  <option value="all">All Details (All Spots + Blocks)</option>
+                  <option value="reminders">Spots with Reminder Only</option>
+                  <option value="spots">Regular Spots Only (No Reminder)</option>
                   <option value="blocks">Time Blocks Only</option>
                 </select>
               </label>
@@ -616,7 +633,7 @@
                 <span>Download CSV (.csv)</span>
               </button>
             </div>
-            <p class="card-sub">Tip: In the Print dialog, pick <strong>Save as PDF</strong> as the destination to save a crisp A4 PDF copy. The Excel file includes separate tabs for Summary, Meetings, Bookings, and Time Blocks.</p>
+            <p class="card-sub">Tip: In the Print dialog, pick <strong>Save as PDF</strong> to save an A4 PDF copy. The Excel workbook includes Summary, Spots, and Time Blocks tabs.</p>
           </div>
         </section>
 
@@ -655,27 +672,26 @@
           <div id="admBlocksList" class="items-list mt-14"></div>
         </section>
 
-        <!-- 5) Quick Manage Bookings & Meetings -->
-        <section class="forms-grid reveal" style="--delay:140ms">
-          <div class="glass-card">
-            <div class="card-head"><h2>Manage Bookings</h2></div>
-            <div id="admBookingsList" class="items-list"></div>
+        <!-- 5) Unified Manage Booked Spots -->
+        <section class="glass-card reveal" style="--delay:140ms">
+          <div class="card-head">
+            <div>
+              <h2>Manage Booked Spots &amp; Reminders</h2>
+              <p class="card-sub">Click Edit to update times, toggle reminder ON/OFF, or adjust minutes before start</p>
+            </div>
           </div>
-          <div class="glass-card">
-            <div class="card-head"><h2>Manage Meetings</h2></div>
-            <div id="admMeetingsList" class="items-list"></div>
-          </div>
+          <div id="admSpotsList" class="items-list"></div>
         </section>
       </div>
     </main>
   </div>
 
-  <!-- Edit Booking / Meeting Modal -->
+  <!-- Edit Spot / Reminder Modal -->
   <div id="editModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
     <div class="modal-backdrop" data-close="editModal"></div>
     <div class="modal-card narrow">
       <div class="modal-head">
-        <h3 id="editModalTitle">Edit Item</h3>
+        <h3 id="editModalTitle">Edit Spot</h3>
         <button id="editCloseBtn" class="icon-btn small" type="button" aria-label="Close">✕</button>
       </div>
       <form id="editForm" class="dm-form">
