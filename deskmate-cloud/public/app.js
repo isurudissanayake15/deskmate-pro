@@ -1,4 +1,4 @@
-/* DeskMate Pro — Animated UI Client (v3.1) */
+/* DeskMate PRO — Header Navigation + Admin OLED Mirror + Green/Blue LEDs */
 (function () {
   'use strict';
 
@@ -7,6 +7,7 @@
   const THEME_KEY = 'dm_theme_v2';
   const RING_CIRC = 2 * Math.PI * 92; // 578.05
   const OLED_CIRC = 2 * Math.PI * 13; // 81.68
+  const VALID_TABS = ['overview', 'book', 'schedule', 'admin'];
 
   const MOUTH_PATHS = {
     FREE:     'M51 94 C61 104, 79 104, 89 94',
@@ -16,23 +17,74 @@
     BLOCKED:  'M54 99 L86 99'
   };
 
+  const SCENARIO_SVGS = {
+    FREE: {
+      label: 'Desk Free & Ready',
+      desc: 'Green LED steady ON, Blue LED OFF. Press B1 on device for walk-up booking.',
+      svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-pulse">
+        <circle cx="24" cy="24" r="18" stroke="#34f596" stroke-width="3" opacity="0.35"/>
+        <path d="M16 24.5l5.5 5.5 11-11.5" stroke="#34f596" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>`
+    },
+    ARRIVE: {
+      label: 'Waiting for Arrival (B1)',
+      desc: 'Green LED slow blink, Blue LED OFF. Tap B1 on the desk unit to check in.',
+      svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-bounce">
+        <path d="M24 8v24M14 23l10 10 10-10" stroke="#34f596" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M12 40h24" stroke="#34f596" stroke-width="3" stroke-linecap="round" opacity="0.5"/>
+      </svg>`
+    },
+    OCCUPIED: {
+      label: 'Checked In / Occupied',
+      desc: 'Green LED OFF, Blue LED steady ON. Active countdown ring shown on OLED.',
+      svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-pulse">
+        <rect x="8" y="12" width="32" height="20" rx="4" stroke="#2f8dff" stroke-width="3"/>
+        <path d="M18 38h12M24 32v6" stroke="#2f8dff" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="24" cy="22" r="4" fill="#34f596"/>
+      </svg>`
+    },
+    AWAY: {
+      label: 'Temporarily Out',
+      desc: 'Green LED ON, Blue LED fast blink. Press B1 upon return to resume slot.',
+      svg: `<svg viewBox="0 0 48 48" fill="none">
+        <path d="M19 14c0-3 3-3 3-6" stroke="#fbbf24" stroke-width="2.6" stroke-linecap="round" class="anim-steam"/>
+        <path d="M27 14c0-3 3-3 3-6" stroke="#fbbf24" stroke-width="2.6" stroke-linecap="round" class="anim-steam d2"/>
+        <path d="M11 20h21v12a8 8 0 0 1-8 8h-5a8 8 0 0 1-8-8V20z" stroke="#34f596" stroke-width="3"/>
+        <path d="M32 23h3a4 4 0 0 1 0 8h-3" stroke="#34f596" stroke-width="3" stroke-linecap="round"/>
+      </svg>`
+    },
+    MEETING: {
+      label: 'Meeting Active / Alert',
+      desc: 'Green LED OFF, Blue LED steady ON. Buzzer chimes before start time.',
+      svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-swing">
+        <path d="M24 7v4M14 31v-7a10 10 0 0 1 20 0v7l3 5H11l3-5z" stroke="#a78bfa" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M20 39a4 4 0 0 0 8 0" stroke="#34f596" stroke-width="3" stroke-linecap="round"/>
+      </svg>`
+    },
+    BLOCKED: {
+      label: 'Desk Blocked by Admin',
+      desc: 'Green LED OFF, Blue LED steady ON. Walk-up and online bookings locked.',
+      svg: `<svg viewBox="0 0 48 48" fill="none" class="anim-pulse">
+        <rect x="11" y="21" width="26" height="19" rx="5" stroke="#fb923c" stroke-width="3"/>
+        <path d="M16 21v-5a8 8 0 0 1 16 0v5" stroke="#fb923c" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="24" cy="30.5" r="2.8" fill="#34f596"/>
+      </svg>`
+    }
+  };
+
   let state = null;
   let adminToken = safeGet(TOKEN_KEY) || '';
   let selectedAdminStatus = 'FREE';
-  let activeTab = 'bookings';
+  let activeTab = 'overview';
+  let activeSubTab = 'bookings';
+  let simMode = 'live';
   let editCtx = null;
 
   const $ = (id) => document.getElementById(id);
 
-  function safeGet(k) {
-    try { return localStorage.getItem(k); } catch (_) { return null; }
-  }
-  function safeSet(k, v) {
-    try { localStorage.setItem(k, v); } catch (_) {}
-  }
-  function safeDel(k) {
-    try { localStorage.removeItem(k); } catch (_) {}
-  }
+  function safeGet(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+  function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+  function safeDel(k) { try { localStorage.removeItem(k); } catch (_) {} }
 
   function esc(str) {
     return String(str == null ? '' : str)
@@ -65,8 +117,7 @@
   function toMin(hm) {
     if (typeof hm !== 'string' || hm.indexOf(':') === -1) return -1;
     const [h, m] = hm.split(':').map(Number);
-    if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
-    return h * 60 + m;
+    return (Number.isFinite(h) && Number.isFinite(m)) ? h * 60 + m : -1;
   }
 
   function minToHm(total) {
@@ -110,6 +161,17 @@
     return `${Math.floor(min / 60)}h ago`;
   }
 
+  function fmtUptime(sec) {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    const s = Math.floor(n % 60);
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
   function toast(msg, isErr) {
     const host = $('toastHost');
     if (!host) return;
@@ -142,7 +204,20 @@
     return data;
   }
 
-  /* ---------- Theme ---------- */
+  /* ---------- Navigation ---------- */
+  function switchTab(tab, updateHash = true) {
+    if (!VALID_TABS.includes(tab)) tab = 'overview';
+    activeTab = tab;
+    document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.tab-page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + tab));
+    if (updateHash) {
+      try { history.replaceState(null, '', '#' + tab); } catch (_) {}
+    }
+    if (tab === 'admin') syncAdminUi();
+    if (tab === 'book') renderBookBusyList();
+    renderLive();
+  }
+
   function applyTheme(t) {
     document.documentElement.setAttribute('data-theme', t);
     safeSet(THEME_KEY, t);
@@ -150,7 +225,7 @@
     if (meta) meta.setAttribute('content', t === 'dark' ? '#0c0f10' : '#f1f5f3');
   }
 
-  /* ---------- Mascot Blinking, Mouse Tracking & Click Boop ---------- */
+  /* ---------- Animated Mascot (Always-Green Eyes & Mouth) ---------- */
   function initMascot() {
     const stage = $('heroMascot');
     const eyes = $('faceEyesGroup');
@@ -161,32 +236,27 @@
         stage.classList.add('boop');
         setTimeout(() => stage.classList.remove('boop'), 550);
       });
-
       const blinkLoop = () => {
-        const wait = 2600 + Math.random() * 2800;
         setTimeout(() => {
           stage.classList.add('blinking');
           setTimeout(() => stage.classList.remove('blinking'), 155);
           blinkLoop();
-        }, wait);
+        }, 2600 + Math.random() * 2800);
       };
       blinkLoop();
     }
 
     window.addEventListener('pointermove', (e) => {
       if (!eyes || !stage) return;
-      const st = document.documentElement.getAttribute('data-status');
-      if (st === 'AWAY') return;
+      if (document.documentElement.getAttribute('data-status') === 'AWAY') return;
       const r = stage.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      const dx = Math.max(-1, Math.min(1, (e.clientX - cx) / 260));
-      const dy = Math.max(-1, Math.min(1, (e.clientY - cy) / 220));
+      if (!r.width) return;
+      const dx = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / 260));
+      const dy = Math.max(-1, Math.min(1, (e.clientY - (r.top + r.height / 2)) / 220));
       eyes.style.transform = `translate(${(dx * 5.2).toFixed(1)}px, ${(dy * 3.8).toFixed(1)}px)`;
     }, { passive: true });
   }
 
-  /* ---------- Default Form Values ---------- */
   function seedFormDefaults() {
     const now = colomboNow();
     const startMin = Math.min(23 * 60, Math.ceil((now.minutes + 1) / 5) * 5);
@@ -198,7 +268,6 @@
     if ($('blDate')) $('blDate').value = now.date;
   }
 
-  /* ---------- Compute Active & Next Slot Locally for Smooth 1s Ticks ---------- */
   function computeLive(st) {
     const now = colomboNow();
     const bookings = Array.isArray(st.bookings) ? st.bookings : [];
@@ -229,21 +298,20 @@
     let active = null;
     if (activeBlock) {
       const d = activeBlock.recurringDaily ? now.date : activeBlock.date;
-      active = { kind: 'block', title: activeBlock.title, sub: activeBlock.reason || 'Blocked by admin', startEp: ymdHmToEpoch(d, activeBlock.start), endEp: ymdHmToEpoch(d, activeBlock.end) };
+      active = { kind: 'block', id: activeBlock.id, title: activeBlock.title, sub: activeBlock.reason || 'Blocked by admin', startEp: ymdHmToEpoch(d, activeBlock.start), endEp: ymdHmToEpoch(d, activeBlock.end) };
     } else if (activeMeeting) {
-      active = { kind: 'meeting', title: activeMeeting.title, sub: `${activeMeeting.time} – ${activeMeeting.end}`, startEp: ymdHmToEpoch(activeMeeting.date, activeMeeting.time), endEp: ymdHmToEpoch(activeMeeting.date, activeMeeting.end) };
+      active = { kind: 'meeting', id: activeMeeting.id, title: activeMeeting.title, sub: `${activeMeeting.time} – ${activeMeeting.end}`, startEp: ymdHmToEpoch(activeMeeting.date, activeMeeting.time), endEp: ymdHmToEpoch(activeMeeting.date, activeMeeting.end) };
     } else if (activeBooking) {
-      active = { kind: 'booking', title: activeBooking.person ? `${activeBooking.person}` : activeBooking.title, sub: `${activeBooking.title} · ${activeBooking.start} – ${activeBooking.end}`, startEp: ymdHmToEpoch(activeBooking.date, activeBooking.start), endEp: ymdHmToEpoch(activeBooking.date, activeBooking.end) };
+      active = { kind: 'booking', id: activeBooking.id, title: activeBooking.person || activeBooking.title, sub: `${activeBooking.title} · ${activeBooking.start} – ${activeBooking.end}`, startEp: ymdHmToEpoch(activeBooking.date, activeBooking.start), endEp: ymdHmToEpoch(activeBooking.date, activeBooking.end) };
     }
     return { now, active, next };
   }
 
-  /* ---------- Render Hero, Mascot, OLED Twin & Clocks ---------- */
-  function renderLiveHeader() {
+  /* ---------- Render Header, Hero Mascot & Admin OLED Mirror ---------- */
+  function renderLive() {
     const now = colomboNow();
     if ($('liveClock')) $('liveClock').textContent = now.hms;
     if ($('liveDate')) $('liveDate').textContent = `${now.labelDate} · Colombo`;
-    if ($('oledTime')) $('oledTime').textContent = now.hm;
 
     if (!state) return;
 
@@ -254,6 +322,7 @@
     if (mouth) mouth.setAttribute('d', MOUTH_PATHS[eff] || MOUTH_PATHS.FREE);
 
     const { active, next } = computeLive(state);
+    const ds = state.deviceSession || {};
     if ($('heroStatusLabel')) $('heroStatusLabel').textContent = eff;
 
     const headlines = {
@@ -264,7 +333,7 @@
       BLOCKED: active ? active.title : 'Desk Blocked'
     };
     const subs = {
-      FREE: 'Available right now — reserve a slot or press B1 on the desk.',
+      FREE: 'Available right now — reserve a slot or press B1 on the desk unit.',
       OCCUPIED: active ? active.sub : (state.statusNote || 'Currently checked in at desk.'),
       AWAY: state.statusNote || 'Stepped out briefly — press B1 on return.',
       MEETING: active ? active.sub : (state.statusNote || 'Meeting in progress.'),
@@ -273,7 +342,18 @@
     if ($('heroHeadline')) $('heroHeadline').textContent = headlines[eff] || eff;
     if ($('heroSubtitle')) $('heroSubtitle').textContent = subs[eff] || '';
 
-    // Countdown Ring & OLED Mirror
+    // Session arrival/temp-out badge
+    const metaRow = $('heroSessionMeta');
+    if (metaRow) {
+      const chips = [];
+      if (active && active.kind === 'booking' && ds.arrived) chips.push('<span class="badge">ARRIVED (B1)</span>');
+      if (ds.tempOut) chips.push('<span class="badge blue">TEMP OUT</span>');
+      if (ds.tempOutCount > 0) chips.push(`<span class="badge ended">TEMP OUT ×${Number(ds.tempOutCount)}</span>`);
+      metaRow.innerHTML = chips.join('');
+      metaRow.classList.toggle('hidden', chips.length === 0);
+    }
+
+    // Countdown Ring
     let ringProg = 1;
     let ringTxt = 'OK';
     const timerWrap = $('heroTimerWrap');
@@ -299,21 +379,14 @@
 
     const faceRing = $('faceRingProgress');
     if (faceRing) faceRing.style.strokeDashoffset = String(RING_CIRC * (1 - ringProg));
-    const oledArc = $('oledRingArc');
-    if (oledArc) oledArc.style.strokeDashoffset = String(OLED_CIRC * (1 - ringProg));
-    if ($('oledRingTxt')) $('oledRingTxt').textContent = eff === 'AWAY' ? 'OUT' : ringTxt;
 
-    // Next slot text
     if ($('heroNextText')) {
-      if (next) {
-        const dayTag = next.date === now.date ? '' : `${next.date} `;
-        $('heroNextText').textContent = `${dayTag}${next.start} — ${next.title}`;
-      } else {
-        $('heroNextText').textContent = 'No upcoming events scheduled';
-      }
+      $('heroNextText').textContent = next
+        ? `${next.date === now.date ? '' : next.date + ' '}${next.start} — ${next.title}`
+        : 'No upcoming events scheduled';
     }
 
-    // Device heartbeat status
+    // Hardware Online Heartbeat
     const syncMs = state.lastDeviceSync ? (Date.now() - new Date(state.lastDeviceSync).getTime()) : Infinity;
     const online = Number.isFinite(syncMs) && syncMs < 45000;
     const pill = $('devicePill');
@@ -322,43 +395,209 @@
       pill.classList.toggle('offline', !online);
     }
     if ($('devicePillText')) $('devicePillText').textContent = online ? 'Device Online' : 'Device Offline';
-    if ($('oledConn')) $('oledConn').textContent = online ? 'CLOUD' : 'WAIT';
-    if ($('oledL1')) $('oledL1').textContent = state.oledLine1 || eff;
-    if ($('oledL2')) $('oledL2').textContent = state.oledLine2 || 'Available now';
-    if ($('oledL3')) $('oledL3').textContent = state.oledLine3 || 'No events';
-    if ($('oledFooter')) {
-      $('oledFooter').textContent = (eff === 'FREE') ? 'B1:BOOK   HOLD B1:1H' : (eff === 'AWAY' ? 'B1:BACK     B2:END?' : 'B1:TMP OUT  B2:END?');
-    }
-
-    // Hardware LEDs mirror
-    const ledG = $('ledGreenDot');
-    const ledR = $('ledRedDot');
-    if (ledG && ledR) {
-      const gOn = online && (eff === 'FREE' || eff === 'AWAY');
-      const rOn = online && (eff !== 'FREE');
-      ledG.className = 'hw-led green' + (gOn ? ' on' : '');
-      ledR.className = 'hw-led red' + (rOn ? ' on' : '') + (online && eff === 'AWAY' ? ' blink' : (!online ? ' blink on' : ''));
-    }
-
-    const di = state.deviceInfo;
-    if ($('deviceMetaLine')) {
-      $('deviceMetaLine').textContent = di
-        ? `${di.fw || 'ESP32'} · ${di.rssi != null ? di.rssi + ' dBm' : '—'} · ${fmtAgo(state.lastDeviceSync)}`
-        : 'Waiting for hardware heartbeat…';
-    }
     if ($('kpiSyncAgo')) $('kpiSyncAgo').textContent = fmtAgo(state.lastDeviceSync);
+
+    // Render Admin OLED Mirror
+    renderOledMirror(now, eff, active, ds, online, ringProg, ringTxt);
   }
 
-  /* ---------- Render Lists & Reminder ---------- */
+  function renderOledMirror(now, eff, active, ds, online, liveProg, liveRingTxt) {
+    if (!$('oledScreen')) return;
+    $('oledTime').textContent = now.hm;
+
+    let scenario = 'FREE';
+    let l1 = state.oledLine1 || eff;
+    let l2 = state.oledLine2 || 'Available now';
+    let l3 = state.oledLine3 || 'No events';
+    let rProg = liveProg;
+    let rTxt = eff === 'AWAY' ? 'OUT' : liveRingTxt;
+    let footer = 'B1:BOOK   HOLD B1:1H';
+    let gClass = 'hw-led green';
+    let bClass = 'hw-led blue';
+    let gText = 'OFF';
+    let bText = 'OFF';
+    let connText = online ? 'CLOUD' : 'WAIT';
+
+    if (simMode !== 'live') {
+      scenario = simMode;
+      connText = 'PREVIEW';
+      if (simMode === 'FREE') {
+        l1 = 'DESK FREE'; l2 = 'Available now'; l3 = 'Next 14:00 Demo'; rProg = 1; rTxt = 'OK'; footer = 'B1:BOOK   HOLD B1:1H';
+        gClass += ' on'; gText = 'ON';
+      } else if (simMode === 'ARRIVE') {
+        l1 = 'ARRIVE?'; l2 = 'Isuru Lab Work'; l3 = 'Left 58:12'; rProg = 0.85; rTxt = '58m'; footer = 'B1:ARRIVE  B2:END?';
+        gClass += ' on blink-slow'; gText = 'BLINK';
+      } else if (simMode === 'OCCUPIED') {
+        l1 = 'IN DESK'; l2 = 'Isuru Lab Work'; l3 = 'Left 42:10'; rProg = 0.70; rTxt = '42m'; footer = 'B1:TMP OUT  B2:END?';
+        bClass += ' on'; bText = 'ON';
+      } else if (simMode === 'AWAY') {
+        l1 = 'TEMP OUT'; l2 = 'Away 04:15'; l3 = 'Left 37:55'; rProg = 0.63; rTxt = 'OUT'; footer = 'B1:BACK     B2:END?';
+        gClass += ' on'; bClass += ' on blink-fast'; gText = 'ON'; bText = 'FAST BLINK';
+      } else if (simMode === 'MEETING') {
+        l1 = 'MEETING'; l2 = 'Supervisor Sync'; l3 = 'Left 18:40'; rProg = 0.62; rTxt = '19m'; footer = 'B1:TMP OUT  B2:END?';
+        bClass += ' on'; bText = 'ON';
+      } else if (simMode === 'BLOCKED') {
+        l1 = 'BLOCKED'; l2 = 'Lunch Break'; l3 = 'Left 25:00'; rProg = 0.42; rTxt = '25m'; footer = 'B2:SYNC STATE';
+        bClass += ' on'; bText = 'ON';
+      }
+      $('previewModeBadge').textContent = 'PREVIEW: ' + simMode;
+      $('previewModeBadge').className = 'badge blue';
+    } else {
+      const waitingArrive = Boolean(active && active.kind === 'booking' && !ds.arrived && eff !== 'AWAY');
+      scenario = waitingArrive ? 'ARRIVE' : eff;
+      footer = (eff === 'FREE') ? 'B1:BOOK   HOLD B1:1H'
+             : (eff === 'BLOCKED') ? 'B2:SYNC STATE'
+             : (eff === 'AWAY') ? 'B1:BACK     B2:END?'
+             : waitingArrive ? 'B1:ARRIVE  B2:END?'
+             : 'B1:TMP OUT  B2:END?';
+
+      if (!online) {
+        bClass += ' on blink-slow';
+        bText = 'BLINK';
+      } else if (waitingArrive) {
+        gClass += ' on blink-slow';
+        gText = 'BLINK';
+      } else if (eff === 'FREE') {
+        gClass += ' on';
+        gText = 'ON';
+      } else if (eff === 'AWAY') {
+        gClass += ' on';
+        bClass += ' on blink-fast';
+        gText = 'ON';
+        bText = 'FAST BLINK';
+      } else {
+        bClass += ' on';
+        bText = 'ON';
+      }
+      $('previewModeBadge').textContent = online ? 'LIVE SYNC' : 'OFFLINE';
+      $('previewModeBadge').className = online ? 'badge' : 'badge ended';
+    }
+
+    $('oledConn').textContent = connText;
+    $('oledL1').textContent = l1;
+    $('oledL2').textContent = l2;
+    $('oledL3').textContent = l3;
+    $('oledFooter').textContent = footer;
+    $('oledRingArc').style.strokeDashoffset = String(OLED_CIRC * (1 - rProg));
+    $('oledRingTxt').textContent = rTxt;
+    $('ledGreenDot').className = gClass;
+    $('ledBlueDot').className = bClass;
+    $('ledGreenState').textContent = gText;
+    $('ledBlueState').textContent = bText;
+
+    const info = SCENARIO_SVGS[scenario] || SCENARIO_SVGS.FREE;
+    if ($('oledAnimStage').dataset.sc !== scenario) {
+      $('oledAnimStage').dataset.sc = scenario;
+      $('oledAnimStage').innerHTML = info.svg;
+    }
+    $('oledAnimLabel').textContent = info.label;
+    $('oledAnimDesc').textContent = info.desc;
+
+    // Telemetry tiles
+    const di = state.deviceInfo || {};
+    $('hwFw').textContent = di.fw || '—';
+    $('hwIp').textContent = di.ip || '—';
+    $('hwRssi').textContent = di.rssi != null ? `${di.rssi} dBm` : '—';
+    $('hwUptime').textContent = fmtUptime(di.uptimeSec);
+    $('hwSyncAgo').textContent = fmtAgo(state.lastDeviceSync);
+    $('hwLastEvent').textContent = ds.lastEnded ? `Ended ${ds.lastEnded.kind}` : (ds.lastEventId ? ds.lastEventId.slice(0, 14) : 'None');
+  }
+
+  /* ---------- Render Lists & Busy Helper ---------- */
+  function buildBookingHtml(bk, now, showAdminBtns) {
+    const live = bk.date === now.date && now.minutes >= toMin(bk.start) && now.minutes < toMin(bk.end);
+    return `<div class="item-card${live ? ' is-live' : ''}">
+      <div class="item-main">
+        <div class="item-title">
+          ${esc(bk.title)}
+          <span class="badge blue">BOOKING</span>
+          ${live ? '<span class="badge">LIVE</span>' : ''}
+          ${bk.endedEarly ? '<span class="badge ended">ENDED EARLY</span>' : ''}
+        </div>
+        <div class="item-meta">${esc(bk.date)} · ${esc(bk.start)}–${esc(bk.end)} · ${esc(bk.person)}</div>
+        ${bk.notes ? `<div class="item-note">${esc(bk.notes)}</div>` : ''}
+      </div>
+      ${showAdminBtns ? `<div class="item-actions">
+        <button class="item-btn" data-edit="booking" data-id="${esc(bk.id)}">Edit</button>
+        <button class="item-btn del" data-del="booking" data-id="${esc(bk.id)}">Delete</button>
+      </div>` : ''}
+    </div>`;
+  }
+
+  function buildMeetingHtml(mt, now, showAdminBtns) {
+    const end = mt.end || minToHm(toMin(mt.time) + (Number(mt.durationMin) || 30));
+    const live = mt.date === now.date && now.minutes >= toMin(mt.time) && now.minutes < toMin(end);
+    return `<div class="item-card${live ? ' is-live' : ''}">
+      <div class="item-main">
+        <div class="item-title">
+          ${esc(mt.title)}
+          <span class="badge">MEETING</span>
+          ${live ? '<span class="badge">LIVE</span>' : ''}
+          ${mt.endedEarly ? '<span class="badge ended">ENDED</span>' : ''}
+        </div>
+        <div class="item-meta">${esc(mt.date)} · ${esc(mt.time)}–${esc(end)} (${esc(mt.durationMin || 30)}m) · Remind ${esc(mt.remindBeforeMin ?? 10)}m</div>
+        ${mt.notes ? `<div class="item-note">${esc(mt.notes)}</div>` : ''}
+      </div>
+      ${showAdminBtns ? `<div class="item-actions">
+        <button class="item-btn" data-edit="meeting" data-id="${esc(mt.id)}">Edit</button>
+        <button class="item-btn del" data-del="meeting" data-id="${esc(mt.id)}">Delete</button>
+      </div>` : ''}
+    </div>`;
+  }
+
+  function buildBlockHtml(b, showAdminBtns) {
+    return `<div class="item-card">
+      <div class="item-main">
+        <div class="item-title">
+          ${esc(b.title)}
+          ${b.recurringDaily ? '<span class="badge">DAILY</span>' : '<span class="badge ended">BLOCK</span>'}
+        </div>
+        <div class="item-meta">${b.recurringDaily ? 'Every day' : esc(b.date)} · ${esc(b.start)}–${esc(b.end)}</div>
+        ${b.reason ? `<div class="item-note">${esc(b.reason)}</div>` : ''}
+      </div>
+      ${showAdminBtns ? `<div class="item-actions">
+        <button class="item-btn del" data-del="block" data-id="${esc(b.id)}">Remove</button>
+      </div>` : ''}
+    </div>`;
+  }
+
+  function renderBookBusyList() {
+    if (!state || !$('bookBusyList')) return;
+    const targetDate = ($('bkDate') && $('bkDate').value) || colomboNow().date;
+    if ($('bookBusyDateLabel')) $('bookBusyDateLabel').textContent = targetDate;
+
+    const entries = [];
+    (state.blocks || []).filter((b) => b.recurringDaily || b.date === targetDate).forEach((b) => {
+      entries.push({ start: b.start, html: `<div class="item-card"><div class="item-main"><div class="item-title">${esc(b.title)} <span class="badge ended">BLOCKED</span></div><div class="item-meta">${esc(b.start)}–${esc(b.end)}</div></div></div>` });
+    });
+    (state.meetings || []).filter((m) => m.date === targetDate).forEach((m) => {
+      const end = m.end || minToHm(toMin(m.time) + (Number(m.durationMin) || 30));
+      entries.push({ start: m.time, html: `<div class="item-card"><div class="item-main"><div class="item-title">${esc(m.title)} <span class="badge">MEETING</span></div><div class="item-meta">${esc(m.time)}–${esc(end)}</div></div></div>` });
+    });
+    (state.bookings || []).filter((bk) => bk.date === targetDate).forEach((bk) => {
+      entries.push({ start: bk.start, html: `<div class="item-card"><div class="item-main"><div class="item-title">${esc(bk.person)} — ${esc(bk.title)} <span class="badge blue">BOOKED</span></div><div class="item-meta">${esc(bk.start)}–${esc(bk.end)}</div></div></div>` });
+    });
+    entries.sort((a, b) => a.start.localeCompare(b.start));
+    $('bookBusyList').innerHTML = entries.length
+      ? entries.map((e) => e.html).join('')
+      : `<div class="empty-state">All day is open on ${esc(targetDate)}.</div>`;
+  }
+
   function renderLists() {
     if (!state) return;
     const now = colomboNow();
     const isAdmin = Boolean(adminToken);
 
-    // KPIs
-    $('kpiBookings').textContent = (state.bookings || []).length;
-    $('kpiMeetings').textContent = (state.meetings || []).length;
-    $('kpiBlocks').textContent = (state.blocks || []).length;
+    const bookings = (state.bookings || []).slice().sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`));
+    const meetings = (state.meetings || []).slice().sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
+    const blocks = state.blocks || [];
+
+    $('kpiBookings').textContent = bookings.length;
+    $('kpiMeetings').textContent = meetings.length;
+    $('kpiBlocks').textContent = blocks.length;
+    $('countBookings').textContent = bookings.length;
+    $('countMeetings').textContent = meetings.length;
+    $('countBlocks').textContent = blocks.length;
 
     // Reminder banner
     const rem = state.pendingReminder;
@@ -369,97 +608,60 @@
       $('reminderBanner').classList.add('hidden');
     }
 
-    // Bookings
-    const bList = (state.bookings || []).slice().sort((a, b) => (`${a.date}${a.start}`).localeCompare(`${b.date}${b.start}`));
-    $('bookingsList').innerHTML = bList.length ? bList.map((bk) => {
-      const live = bk.date === now.date && now.minutes >= toMin(bk.start) && now.minutes < toMin(bk.end);
-      return `<div class="item-card${live ? ' is-live' : ''}">
-        <div class="item-main">
-          <div class="item-title">
-            ${esc(bk.title)}
-            ${live ? '<span class="badge">LIVE</span>' : ''}
-            ${bk.endedEarly ? '<span class="badge ended">ENDED EARLY</span>' : ''}
-          </div>
-          <div class="item-meta">${esc(bk.date)} · ${esc(bk.start)}–${esc(bk.end)} · ${esc(bk.person)}</div>
-          ${bk.notes ? `<div class="item-note">${esc(bk.notes)}</div>` : ''}
-        </div>
-        ${isAdmin ? `<div class="item-actions">
-          <button class="item-btn" data-edit="booking" data-id="${esc(bk.id)}">Edit</button>
-          <button class="item-btn del" data-del="booking" data-id="${esc(bk.id)}">Delete</button>
-        </div>` : ''}
-      </div>`;
-    }).join('') : `<div class="empty-state">No desk bookings yet. Grab a quick slot above!</div>`;
+    // Overview Today's Agenda
+    const todayItems = [];
+    blocks.filter((b) => b.recurringDaily || b.date === now.date).forEach((b) => todayItems.push({ t: b.start, html: buildBlockHtml(b, false) }));
+    meetings.filter((m) => m.date === now.date).forEach((m) => todayItems.push({ t: m.time, html: buildMeetingHtml(m, now, false) }));
+    bookings.filter((bk) => bk.date === now.date).forEach((bk) => todayItems.push({ t: bk.start, html: buildBookingHtml(bk, now, false) }));
+    todayItems.sort((a, b) => a.t.localeCompare(b.t));
+    $('todayAgendaList').innerHTML = todayItems.length
+      ? todayItems.map((x) => x.html).join('')
+      : `<div class="empty-state">Clear schedule today — no bookings, meetings, or blocks yet.</div>`;
 
-    // Meetings
-    const mList = (state.meetings || []).slice().sort((a, b) => (`${a.date}${a.time}`).localeCompare(`${b.date}${b.time}`));
-    $('meetingsList').innerHTML = mList.length ? mList.map((mt) => {
-      const end = mt.end || minToHm(toMin(mt.time) + (Number(mt.durationMin) || 30));
-      const live = mt.date === now.date && now.minutes >= toMin(mt.time) && now.minutes < toMin(end);
-      return `<div class="item-card${live ? ' is-live' : ''}">
-        <div class="item-main">
-          <div class="item-title">
-            ${esc(mt.title)}
-            ${live ? '<span class="badge">LIVE</span>' : ''}
-            ${mt.endedEarly ? '<span class="badge ended">ENDED</span>' : ''}
-          </div>
-          <div class="item-meta">${esc(mt.date)} · ${esc(mt.time)}–${esc(end)} (${esc(mt.durationMin || 30)}m) · Remind ${esc(mt.remindBeforeMin ?? 10)}m before</div>
-          ${mt.notes ? `<div class="item-note">${esc(mt.notes)}</div>` : ''}
-        </div>
-        ${isAdmin ? `<div class="item-actions">
-          <button class="item-btn" data-edit="meeting" data-id="${esc(mt.id)}">Edit</button>
-          <button class="item-btn del" data-del="meeting" data-id="${esc(mt.id)}">Delete</button>
-        </div>` : ''}
-      </div>`;
-    }).join('') : `<div class="empty-state">No meetings scheduled yet.</div>`;
+    // Schedule Tab Lists
+    $('bookingsList').innerHTML = bookings.length
+      ? bookings.map((bk) => buildBookingHtml(bk, now, isAdmin)).join('')
+      : `<div class="empty-state">No desk bookings yet. Head to Book to reserve a slot.</div>`;
+    $('meetingsList').innerHTML = meetings.length
+      ? meetings.map((mt) => buildMeetingHtml(mt, now, isAdmin)).join('')
+      : `<div class="empty-state">No meetings scheduled yet.</div>`;
+    $('blocksList').innerHTML = blocks.length
+      ? blocks.map((b) => buildBlockHtml(b, isAdmin)).join('')
+      : `<div class="empty-state">No admin time blocks configured.</div>`;
 
-    // Blocks
-    const blList = state.blocks || [];
-    const blHtml = blList.length ? blList.map((b) => `
-      <div class="item-card">
-        <div class="item-main">
-          <div class="item-title">${esc(b.title)} ${b.recurringDaily ? '<span class="badge">DAILY</span>' : ''}</div>
-          <div class="item-meta">${b.recurringDaily ? 'Every day' : esc(b.date)} · ${esc(b.start)}–${esc(b.end)}</div>
-          ${b.reason ? `<div class="item-note">${esc(b.reason)}</div>` : ''}
-        </div>
-        ${isAdmin ? `<div class="item-actions">
-          <button class="item-btn del" data-del="block" data-id="${esc(b.id)}">Remove</button>
-        </div>` : ''}
-      </div>`).join('') : `<div class="empty-state">No admin time blocks configured.</div>`;
-    $('blocksList').innerHTML = blHtml;
-    if ($('admBlocksList')) $('admBlocksList').innerHTML = isAdmin ? blHtml : '';
+    // Admin Management Lists
+    if ($('admBlocksList')) $('admBlocksList').innerHTML = blocks.length ? blocks.map((b) => buildBlockHtml(b, true)).join('') : `<div class="empty-state">No blackout blocks set.</div>`;
+    if ($('admBookingsList')) $('admBookingsList').innerHTML = bookings.length ? bookings.map((bk) => buildBookingHtml(bk, now, true)).join('') : `<div class="empty-state">No bookings.</div>`;
+    if ($('admMeetingsList')) $('admMeetingsList').innerHTML = meetings.length ? meetings.map((mt) => buildMeetingHtml(mt, now, true)).join('') : `<div class="empty-state">No meetings.</div>`;
 
-    // Highlight active status in Admin panel
+    // Sync Admin Status Pickers
     selectedAdminStatus = state.deskStatus || 'FREE';
-    document.querySelectorAll('.status-pick').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.status === selectedAdminStatus);
-    });
+    document.querySelectorAll('.status-pick').forEach((btn) => btn.classList.toggle('active', btn.dataset.status === selectedAdminStatus));
     if ($('admCurrentUser') && document.activeElement !== $('admCurrentUser')) $('admCurrentUser').value = state.currentUser || '';
     if ($('admStatusNote') && document.activeElement !== $('admStatusNote')) $('admStatusNote').value = state.statusNote || '';
+
+    renderBookBusyList();
   }
 
   function syncAdminUi() {
     const logged = Boolean(adminToken);
-    $('adminBadge').textContent = logged ? 'Admin ✓' : 'Admin';
-    $('adminOpenBtn').classList.toggle('logged-in', logged);
-    $('adminLoginView').classList.toggle('hidden', logged);
-    $('adminPanelView').classList.toggle('hidden', !logged);
-    $('sessionQuickRow').classList.toggle('hidden', !logged);
+    if ($('adminNavBadge')) $('adminNavBadge').textContent = logged ? 'Admin ✓' : 'Admin';
+    if ($('adminLoginCard')) $('adminLoginCard').classList.toggle('hidden', logged);
+    if ($('adminConsole')) $('adminConsole').classList.toggle('hidden', !logged);
     if (state) renderLists();
   }
 
   async function refreshState(silent = true) {
     try {
-      const data = await api('/api/state?_t=' + Date.now());
-      state = data;
-      renderLiveHeader();
+      state = await api('/api/state?_t=' + Date.now());
+      renderLive();
       renderLists();
-      if (!silent) toast('Refreshed live state');
+      if (!silent) toast('Live state refreshed');
     } catch (e) {
       if (!silent) toast(e.message, true);
     }
   }
 
-  /* ---------- Edit Modal ---------- */
   function openEdit(kind, id) {
     if (!state) return;
     const item = kind === 'booking'
@@ -492,14 +694,35 @@
 
   /* ---------- Event Wiring ---------- */
   function bindEvents() {
+    // Primary Header Navigation
+    document.querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    document.querySelector('.brand').addEventListener('click', () => switchTab('overview'));
+    document.querySelector('.brand').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab('overview'); }
+    });
+    $('goBookBtn').addEventListener('click', () => { switchTab('book'); $('bkPerson').focus(); });
+    $('goMeetingBtn').addEventListener('click', () => { switchTab('book'); $('mtTitle').focus(); });
+    $('goScheduleBtn').addEventListener('click', () => switchTab('schedule'));
+
+    // Theme & Refresh
     $('themeToggle').addEventListener('click', () => {
-      const cur = document.documentElement.getAttribute('data-theme');
-      applyTheme(cur === 'dark' ? 'light' : 'dark');
+      applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    });
+    $('overviewRefreshBtn').addEventListener('click', () => refreshState(false));
+    $('scheduleRefreshBtn').addEventListener('click', () => refreshState(false));
+
+    // Schedule Sub-tabs
+    document.querySelectorAll('.subtab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeSubTab = btn.dataset.subtab;
+        document.querySelectorAll('.subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('.subtab-panel').forEach((p) => p.classList.toggle('active', p.id === 'subtab-' + activeSubTab));
+      });
     });
 
-    $('refreshBtn').addEventListener('click', () => refreshState(false));
-
-    // Quick duration pills
+    // Quick Duration Pills + Busy Date Watcher
     document.querySelectorAll('.dur-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
         document.querySelectorAll('.dur-pill').forEach((b) => b.classList.remove('active'));
@@ -509,17 +732,9 @@
         if (s >= 0) $('bkEnd').value = minToHm(Math.min(23 * 60 + 59, s + mins));
       });
     });
+    $('bkDate').addEventListener('change', renderBookBusyList);
 
-    // Tabs
-    document.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeTab = btn.dataset.tab;
-        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + activeTab));
-      });
-    });
-
-    // Book desk form
+    // Book Desk Form
     $('bookingForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('bkSubmitBtn');
@@ -547,7 +762,7 @@
       }
     });
 
-    // Schedule meeting form
+    // Schedule Meeting Form
     $('meetingForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('mtSubmitBtn');
@@ -575,19 +790,7 @@
       }
     });
 
-    // Modal open/close
-    $('adminOpenBtn').addEventListener('click', () => {
-      syncAdminUi();
-      $('adminModal').classList.remove('hidden');
-    });
-    $('adminCloseBtn').addEventListener('click', () => $('adminModal').classList.add('hidden'));
-    $('editCloseBtn').addEventListener('click', () => $('editModal').classList.add('hidden'));
-    $('editCancelBtn').addEventListener('click', () => $('editModal').classList.add('hidden'));
-    document.querySelectorAll('.modal-backdrop').forEach((bd) => {
-      bd.addEventListener('click', () => $(bd.dataset.close).classList.add('hidden'));
-    });
-
-    // Admin login
+    // Admin Login / Logout
     $('adminLoginForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       $('adminLoginErr').classList.add('hidden');
@@ -600,7 +803,8 @@
         safeSet(TOKEN_KEY, adminToken);
         $('adminPass').value = '';
         syncAdminUi();
-        toast('Signed in as Admin');
+        renderLive();
+        toast('Signed in — Live OLED Display unlocked');
       } catch (err) {
         $('adminLoginErr').textContent = err.message;
         $('adminLoginErr').classList.remove('hidden');
@@ -610,19 +814,43 @@
     $('adminLogoutBtn').addEventListener('click', () => {
       adminToken = '';
       safeDel(TOKEN_KEY);
+      simMode = 'live';
       syncAdminUi();
-      $('adminModal').classList.add('hidden');
       toast('Signed out');
     });
 
-    // Status override
+    // OLED Display Mirror Scenario Preview Buttons
+    document.querySelectorAll('.sim-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        simMode = btn.dataset.sim;
+        document.querySelectorAll('.sim-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        renderLive();
+      });
+    });
+
+    // Remote B1 / B2 Hardware Actions
+    document.querySelectorAll('.session-act').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const action = btn.dataset.action;
+        try {
+          await api('/api/admin/session-action', { method: 'POST', auth: true, body: { action } });
+          simMode = 'live';
+          document.querySelectorAll('.sim-btn').forEach((b) => b.classList.toggle('active', b.dataset.sim === 'live'));
+          toast(`Action sent: ${action.replace('_', ' ')}`);
+          await refreshState(true);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+    });
+
+    // Status Override
     document.querySelectorAll('.status-pick').forEach((btn) => {
       btn.addEventListener('click', () => {
         selectedAdminStatus = btn.dataset.status;
         document.querySelectorAll('.status-pick').forEach((b) => b.classList.toggle('active', b === btn));
       });
     });
-
     $('admSaveStatusBtn').addEventListener('click', async () => {
       try {
         await api('/api/admin/status', {
@@ -641,46 +869,37 @@
       }
     });
 
-    // Remote Session Actions (works from Hero quick bar & Admin modal)
-    document.querySelectorAll('.session-act').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const action = btn.dataset.action;
-        try {
-          await api('/api/admin/session-action', {
-            method: 'POST',
-            auth: true,
-            body: { action }
-          });
-          toast(`Action sent: ${action.replace('_', ' ')}`);
-          await refreshState(true);
-        } catch (err) {
-          toast(err.message, true);
-        }
-      });
-    });
-
-    // Buzzer alerts
+    // Buzzer Alerts
     document.querySelectorAll('.buzz-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
-          await api('/api/admin/buzzer', {
-            method: 'POST',
-            auth: true,
-            body: { pattern: btn.dataset.pattern }
-          });
-          toast(`Buzzer: ${btn.dataset.pattern}`);
+          await api('/api/admin/buzzer', { method: 'POST', auth: true, body: { pattern: btn.dataset.pattern } });
+          toast(`Buzzer alert queued: ${btn.dataset.pattern}`);
         } catch (err) {
           toast(err.message, true);
         }
       });
     });
 
-    // Admin Time Blocks
+    // Health Check Diagnostics
+    $('healthCheckBtn').addEventListener('click', async () => {
+      const out = $('healthOutput');
+      out.classList.remove('hidden');
+      out.textContent = 'Checking /api/health...';
+      try {
+        const res = await fetch('/api/health?_t=' + Date.now(), { cache: 'no-store' });
+        const json = await res.json();
+        out.textContent = JSON.stringify(json, null, 2);
+      } catch (err) {
+        out.textContent = 'Error: ' + err.message;
+      }
+    });
+
+    // Blackout Blocks Form
     $('blRecurring').addEventListener('change', () => {
       $('blDateWrap').style.opacity = $('blRecurring').checked ? '0.4' : '1';
       $('blDate').disabled = $('blRecurring').checked;
     });
-
     $('blockForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
@@ -705,13 +924,17 @@
       }
     });
 
-    // Delegated Edit / Delete buttons
+    // Edit Modal Controls
+    $('editCloseBtn').addEventListener('click', () => $('editModal').classList.add('hidden'));
+    $('editCancelBtn').addEventListener('click', () => $('editModal').classList.add('hidden'));
+    document.querySelectorAll('.modal-backdrop').forEach((bd) => {
+      bd.addEventListener('click', () => $(bd.dataset.close).classList.add('hidden'));
+    });
+
     document.body.addEventListener('click', async (e) => {
       const editBtn = e.target.closest('[data-edit]');
-      if (editBtn) {
-        openEdit(editBtn.dataset.edit, editBtn.dataset.id);
-        return;
-      }
+      if (editBtn) { openEdit(editBtn.dataset.edit, editBtn.dataset.id); return; }
+
       const delBtn = e.target.closest('[data-del]');
       if (delBtn) {
         const kind = delBtn.dataset.del;
@@ -732,12 +955,10 @@
       }
     });
 
-    // Save Edit Modal
     $('editForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!editCtx) return;
-      const fd = new FormData(e.target);
-      const body = Object.fromEntries(fd.entries());
+      const body = Object.fromEntries(new FormData(e.target).entries());
       if (editCtx.kind === 'meeting') {
         body.durationMin = Number(body.durationMin) || 30;
         body.remindBeforeMin = Number(body.remindBeforeMin) || 10;
@@ -762,7 +983,9 @@
   initMascot();
   bindEvents();
   syncAdminUi();
+  const initialHash = location.hash.replace('#', '').toLowerCase();
+  if (VALID_TABS.includes(initialHash)) switchTab(initialHash, false);
   refreshState(true);
-  setInterval(renderLiveHeader, 1000);
+  setInterval(renderLive, 1000);
   setInterval(() => refreshState(true), 5000);
 })();
