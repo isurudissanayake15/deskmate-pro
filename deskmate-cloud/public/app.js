@@ -1,5 +1,6 @@
 (function () {
   const TZ = 'Asia/Colombo';
+  const DEVICE_ONLINE_WINDOW_MS = 20000;
   let state = {
     effectiveStatus: 'FREE',
     statusSubtitle: 'Ready',
@@ -7,7 +8,8 @@
     meetings: [],
     blocks: [],
     pendingReminder: null,
-    buzzerAlert: { pattern: 'none', nonce: 0 }
+    buzzerAlert: { pattern: 'none', nonce: 0 },
+    lastDeviceSync: null
   };
   let lastBuzzerNonce = 0;
   let lastReminderKey = '';
@@ -196,6 +198,16 @@
     if (!el) return;
     el.textContent = text;
     el.className = `sync-pill ${cls}`;
+  }
+
+  function updateDeviceBadgeFromState(data) {
+    const lastSyncMs = data && data.lastDeviceSync ? new Date(data.lastDeviceSync).getTime() : 0;
+    const isFresh = lastSyncMs > 0 && (Date.now() - lastSyncMs) < DEVICE_ONLINE_WINDOW_MS;
+    if (isFresh) {
+      setCloudBadge('Online', 'ok');
+    } else {
+      setCloudBadge('Device Offline', 'warn');
+    }
   }
 
   function eventsForDate(ymd) {
@@ -621,8 +633,8 @@
         return;
       }
       showBanner('');
-      setCloudBadge('Online', 'ok');
       state = data;
+      updateDeviceBadgeFromState(data);
       renderOverview();
       renderDaySchedule();
       renderCalendar();
@@ -858,6 +870,7 @@
 
     on('blockForm', 'submit', async (e) => {
       e.preventDefault();
+      setFeedback('blFeedback', '');
       const { res, data } = await apiFetch('/api/admin/blocks', {
         method: 'POST',
         body: JSON.stringify({
@@ -865,110 +878,117 @@
           date: $('blDate')?.value || '',
           start: $('blStart')?.value || '',
           end: $('blEnd')?.value || '',
-          recurringDaily: Boolean($('blRecurring')?.checked),
-          reason: $('blReason')?.value || ''
+          reason: $('blReason')?.value || '',
+          recurringDaily: Boolean($('blDaily')?.checked)
         })
       });
-      if (!res.ok) return toast(data.error || 'Failed to add block', 'err');
+      if (!res.ok) {
+        setFeedback('blFeedback', data.error || 'Block failed', 'err');
+        return toast(data.error || 'Block failed', 'err');
+      }
       e.target.reset();
       setValue('blDate', getColomboDateStr());
-      setValue('blStart', '12:00');
-      setValue('blEnd', '13:00');
-      toast('Blackout block added');
+      setFeedback('blFeedback', 'Desk block saved!', 'ok');
+      toast('Desk block saved');
       refreshState();
     });
 
-    document.querySelectorAll('.adm-status-pill').forEach((btn) => {
+    document.querySelectorAll('[data-set-status]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const { res, data } = await apiFetch('/api/admin/status', {
           method: 'POST',
-          body: JSON.stringify({ deskStatus: btn.dataset.status, statusNote: `Set to ${btn.dataset.status}` })
+          body: JSON.stringify({
+            deskStatus: btn.dataset.setStatus,
+            currentUser: $('admStatusUser')?.value || '',
+            statusNote: $('admStatusNote')?.value || ''
+          })
         });
-        if (!res.ok) return toast(data.error || 'Failed to update status', 'err');
-        toast(`Status set to ${btn.dataset.status}`);
+        if (!res.ok) return toast(data.error || 'Status update failed', 'err');
+        toast(`Status set to ${btn.dataset.setStatus}`);
         refreshState();
       });
     });
 
-    on('adminStatusForm', 'submit', async (e) => {
-      e.preventDefault();
-      const { res, data } = await apiFetch('/api/admin/status', {
-        method: 'POST',
-        body: JSON.stringify({
-          deskStatus: $('admDeskStatus')?.value || 'FREE',
-          currentUser: $('admDeskUser')?.value || '',
-          statusNote: $('admDeskNote')?.value || ''
-        })
+    document.querySelectorAll('[data-buzzer]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pat = btn.dataset.buzzer;
+        const { res, data } = await apiFetch('/api/admin/buzzer', {
+          method: 'POST',
+          body: JSON.stringify({ pattern: pat })
+        });
+        if (!res.ok) return toast(data.error || 'Buzzer trigger failed', 'err');
+        if (window.DeskMateOLED && pat !== 'none') {
+          window.DeskMateOLED.playBuzzer(pat);
+        }
+        toast(`Buzzer: ${pat}`);
+        refreshState();
       });
-      if (!res.ok) return toast(data.error || 'Failed to update status', 'err');
-      toast('Desk status updated');
-      refreshState();
     });
 
-    on('muteBuzzerBtn', 'click', () => {
+    on('muteSoundBtn', 'click', () => {
       webSoundMuted = !webSoundMuted;
-      if (window.DeskMateOLED && typeof window.DeskMateOLED.toggleMute === 'function') {
-        window.DeskMateOLED.toggleMute();
-      }
-      setText('muteBuzzerBtn', webSoundMuted ? 'Sound: OFF' : 'Sound: ON');
+      setText('muteSoundBtn', webSoundMuted ? 'Unmute Sound' : 'Mute Sound');
+      toast(webSoundMuted ? 'Web sound muted' : 'Web sound enabled');
     });
-    on('admBuzzerBtn', 'click', async () => {
-      const pattern = $('admBuzzerSelect')?.value || 'short';
-      const { res, data } = await apiFetch('/api/admin/buzzer', {
-        method: 'POST',
-        body: JSON.stringify({ pattern })
-      });
-      if (!res.ok) return toast(data.error || 'Failed to send buzzer pattern', 'err');
-      if (window.DeskMateOLED) window.DeskMateOLED.playBuzzer(pattern);
-      playWebBeep(pattern === 'double' ? 2 : 1, 920, 140);
-      toast(`Buzzer set: ${pattern}`);
-    });
-    on('admTestHealthBtn', 'click', () => loadDiagnostics('/api/health'));
-    on('admTestSyncBtn', 'click', () => loadDiagnostics('/api/device/sync'));
 
-    on('editModalClose', 'click', closeEditModal);
-    on('editModalCancel', 'click', closeEditModal);
+    on('diagHealthBtn', 'click', () => loadDiagnostics('/api/health'));
+    on('diagStateBtn', 'click', () => loadDiagnostics('/api/state'));
+
+    on('closeEditModal', 'click', closeEditModal);
+    on('cancelEditModal', 'click', closeEditModal);
     on('editForm', 'submit', async (e) => {
       e.preventDefault();
       if (!editCtx) return;
-      const isBk = editCtx.kind === 'booking';
-      const path = isBk
-        ? `/api/bookings/${encodeURIComponent(editCtx.id)}`
-        : `/api/meetings/${encodeURIComponent(editCtx.id)}`;
-      const body = isBk
-        ? {
+      setFeedback('editModalError', '');
+
+      if (editCtx.kind === 'booking') {
+        const { res, data } = await apiFetch(`/api/bookings/${encodeURIComponent(editCtx.id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
             title: $('edBkTitle')?.value || '',
             person: $('edBkPerson')?.value || '',
             date: $('edBkDate')?.value || '',
             start: $('edBkStart')?.value || '',
             end: $('edBkEnd')?.value || '',
             notes: $('edBkNotes')?.value || ''
-          }
-        : {
+          })
+        });
+        if (!res.ok) {
+          setFeedback('editModalError', data.error || 'Update failed', 'err');
+          return;
+        }
+        toast('Booking updated');
+      } else {
+        const { res, data } = await apiFetch(`/api/meetings/${encodeURIComponent(editCtx.id)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
             title: $('edMtTitle')?.value || '',
             date: $('edMtDate')?.value || '',
             time: $('edMtTime')?.value || '',
             durationMin: Number($('edMtDur')?.value || 30),
             remindBeforeMin: Number($('edMtRem')?.value || 10),
             notes: $('edMtNotes')?.value || ''
-          };
-
-      const { res, data } = await apiFetch(path, { method: 'PUT', body: JSON.stringify(body) });
-      if (!res.ok) {
-        setFeedback('editModalError', data.error || 'Update failed', 'err');
-        return;
+          })
+        });
+        if (!res.ok) {
+          setFeedback('editModalError', data.error || 'Update failed', 'err');
+          return;
+        }
+        toast('Meeting updated');
       }
+
       closeEditModal();
-      toast(`${isBk ? 'Booking' : 'Meeting'} updated`);
       refreshState();
     });
 
-    if (window.DeskMateOLED && typeof window.DeskMateOLED.startLoop === 'function') {
-      window.DeskMateOLED.startLoop();
-    }
     syncAdminView();
     refreshState();
     setInterval(refreshState, 5000);
+    setInterval(() => {
+      if (state && state.lastDeviceSync) {
+        updateDeviceBadgeFromState(state);
+      }
+    }, 2000);
   }
 
   document.addEventListener('DOMContentLoaded', init);
