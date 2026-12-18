@@ -1,16 +1,24 @@
 (function () {
   const TZ = 'Asia/Colombo';
   const DEVICE_ONLINE_WINDOW_MS = 20000;
+  const WORKDAY_START_MIN = 8 * 60;  // 08:00
+  const WORKDAY_END_MIN = 20 * 60;   // 20:00
+
   let state = {
+    deskStatus: 'FREE',
     effectiveStatus: 'FREE',
     statusSubtitle: 'Ready',
+    currentUser: '',
     bookings: [],
     meetings: [],
     blocks: [],
     pendingReminder: null,
     buzzerAlert: { pattern: 'none', nonce: 0 },
-    lastDeviceSync: null
+    lastDeviceSync: null,
+    deviceInfo: null
   };
+  let lastFetchOk = false;
+  let lastFetchError = '';
   let lastBuzzerNonce = 0;
   let lastReminderKey = '';
   let webSoundMuted = false;
@@ -48,11 +56,29 @@
       .replace(/"/g, '&quot;');
   }
 
-  function toMinutes(t) {
-    if (typeof t !== 'string' || !t.includes(':')) return 0;
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function toMinutes(t, fallback = 0) {
+    if (typeof t !== 'string' || !t.includes(':')) return fallback;
     const [h, m] = t.trim().split(':').map(Number);
-    if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return fallback;
     return h * 60 + m;
+  }
+
+  function minutesToHHMM(total) {
+    const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(total)));
+    return `${pad2(Math.floor(clamped / 60))}:${pad2(clamped % 60)}`;
+  }
+
+  function formatDurationMins(diff) {
+    if (diff <= 0) return 'Invalid time';
+    const h = Math.floor(diff / 60);
+    const m = diff % 60;
+    if (h && m) return `${h}h ${m}m`;
+    if (h) return `${h}h`;
+    return `${m}m`;
   }
 
   function formatDuration(start, end) {
@@ -65,6 +91,18 @@
     return `${m} min`;
   }
 
+  function formatAgo(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return 'just now';
+    const sec = Math.floor(ms / 1000);
+    if (sec < 5) return 'just now';
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h ago`;
+    return `${Math.floor(hr / 24)}d ago`;
+  }
+
   function getColomboDateStr(d = new Date()) {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: TZ,
@@ -75,13 +113,21 @@
   }
 
   function getColomboTimeStr(d = new Date()) {
-    return new Intl.DateTimeFormat('en-GB', {
+    const raw = new Intl.DateTimeFormat('en-GB', {
       timeZone: TZ,
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
-      hour12: false
+      hourCycle: 'h23'
     }).format(d);
+    return raw.startsWith('24:') ? `00:${raw.slice(3)}` : raw;
+  }
+
+  function getColomboClock() {
+    const date = getColomboDateStr();
+    const fullTime = getColomboTimeStr();
+    const time = fullTime.slice(0, 5);
+    return { date, time, fullTime, minutes: toMinutes(time, 0) };
   }
 
   function getColomboTodayObj() {
@@ -90,13 +136,38 @@
   }
 
   function toYMD(dateObj) {
-    const pad = (n) => String(n).padStart(2, '0');
-    return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}`;
+    return `${dateObj.getFullYear()}-${pad2(dateObj.getMonth() + 1)}-${pad2(dateObj.getDate())}`;
   }
 
   function addDaysYMD(ymd, days) {
     const [y, m, d] = ymd.split('-').map(Number);
     return toYMD(new Date(y, m - 1, d + days));
+  }
+
+  function formatShortDate(ymd) {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short'
+    });
+  }
+
+  function isRedundantSubtitle(raw, status) {
+    if (!raw) return true;
+    const low = raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const stLow = String(status || '').toLowerCase().trim();
+    if (!low) return true;
+    const redundantSet = new Set([
+      stLow,
+      `set to ${stLow}`,
+      `status ${stLow}`,
+      `desk ${stLow}`,
+      `desk is ${stLow}`,
+      `updated by admin`,
+      `ready`,
+      `ready for booking`
+    ]);
+    return redundantSet.has(low);
   }
 
   function toast(msg, kind = 'ok') {
@@ -134,8 +205,345 @@
     }
   }
 
-  function checkPendingReminderAlert() {
-    const rem = state.pendingReminder;
+  function normalizeMeeting(m) {
+    const startMin = toMinutes(m.time, -1);
+    const dur = Math.max(5, Number(m.durationMin) || 30);
+    const endMin = startMin >= 0 ? Math.min(23 * 60 + 59, startMin + dur) : -1;
+    const end = m.end && m.end.includes(':') ? m.end : endMin >= 0 ? minutesToHHMM(endMin) : '';
+    return {
+      ...m,
+      durationMin: dur,
+      remindBeforeMin: Math.max(0, Number(m.remindBeforeMin ?? 10)),
+      startMin,
+      endMin,
+      end
+    };
+  }
+
+  function computeLiveView(data) {
+    const clock = getColomboClock();
+    const today = clock.date;
+    const nowMin = clock.minutes;
+    const tomorrow = addDaysYMD(today, 1);
+
+    const blocks = (data.blocks || [])
+      .filter(Boolean)
+      .map((b) => ({
+        ...b,
+        startMin: toMinutes(b.start, -1),
+        endMin: toMinutes(b.end, -1)
+      }))
+      .filter((b) => b.startMin >= 0 && b.endMin > b.startMin);
+
+    const meetings = (data.meetings || [])
+      .filter(Boolean)
+      .map(normalizeMeeting)
+      .filter((m) => m.startMin >= 0 && m.endMin > m.startMin);
+
+    const bookings = (data.bookings || [])
+      .filter(Boolean)
+      .map((bk) => ({
+        ...bk,
+        startMin: toMinutes(bk.start, -1),
+        endMin: toMinutes(bk.end, -1)
+      }))
+      .filter((bk) => bk.startMin >= 0 && bk.endMin > bk.startMin);
+
+    const activeBlock = blocks.find(
+      (b) => (b.recurringDaily || b.date === today) && nowMin >= b.startMin && nowMin < b.endMin
+    );
+    const activeMeeting = meetings.find(
+      (m) => m.date === today && nowMin >= m.startMin && nowMin < m.endMin
+    );
+    const activeBooking = bookings.find(
+      (bk) => bk.date === today && nowMin >= bk.startMin && nowMin < bk.endMin
+    );
+
+    const pendingReminder =
+      meetings.find((m) => {
+        if (m.date !== today) return false;
+        const remindAt = Math.max(0, m.startMin - m.remindBeforeMin);
+        return nowMin >= remindAt && nowMin < m.startMin;
+      }) ||
+      data.pendingReminder ||
+      null;
+
+    const rawDeskStatus = String(data.deskStatus || data.effectiveStatus || 'FREE').toUpperCase();
+    const rawSub = String(data.statusNote || data.statusSubtitle || '').trim();
+
+    let effectiveStatus = rawDeskStatus;
+    let isManualOverride = false;
+    if (activeBlock) effectiveStatus = 'BLOCKED';
+    else if (activeMeeting) effectiveStatus = 'MEETING';
+    else if (activeBooking) effectiveStatus = 'OCCUPIED';
+    else isManualOverride = rawDeskStatus !== 'FREE';
+
+    // Upcoming items for TODAY strictly starting after nowMin
+    const todayUpcoming = [];
+    for (const b of blocks) {
+      if ((b.recurringDaily || b.date === today) && b.startMin > nowMin) {
+        todayUpcoming.push({
+          kind: 'Block',
+          start: b.start,
+          end: b.end,
+          startMin: b.startMin,
+          title: b.title || 'Blocked',
+          detail: b.title || 'Blocked'
+        });
+      }
+    }
+    for (const m of meetings) {
+      if (m.date === today && m.startMin > nowMin) {
+        todayUpcoming.push({
+          kind: 'Meeting',
+          start: m.time,
+          end: m.end,
+          startMin: m.startMin,
+          title: m.title || 'Meeting',
+          detail: m.title || 'Meeting'
+        });
+      }
+    }
+    for (const bk of bookings) {
+      if (bk.date === today && bk.startMin > nowMin) {
+        todayUpcoming.push({
+          kind: 'Booking',
+          start: bk.start,
+          end: bk.end,
+          startMin: bk.startMin,
+          title: `${bk.person || 'Guest'} — ${bk.title || 'Booking'}`,
+          detail: `${bk.person || 'Guest'}: ${bk.title || 'Booking'}`
+        });
+      }
+    }
+    todayUpcoming.sort((a, b) => a.startMin - b.startMin);
+
+    // Future upcoming meetings (excluding active & ended)
+    const upcomingMeetings = meetings
+      .filter((m) => m.date > today || (m.date === today && m.startMin > nowMin))
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+    // Today's bookings split
+    const todayBookings = bookings.filter((bk) => bk.date === today);
+    const todayBookingsRemaining = todayBookings.filter((bk) => bk.endMin > nowMin);
+    const todayBookingsEnded = todayBookings.filter((bk) => bk.endMin <= nowMin);
+
+    // Relevant/active block rules (recurring or future or still open today)
+    const activeBlockRulesCount = blocks.filter(
+      (b) => b.recurringDaily || b.date > today || (b.date === today && b.endMin > nowMin)
+    ).length;
+
+    // Earliest future-day event if nothing left today
+    let futureNext = null;
+    if (!todayUpcoming.length) {
+      const futureList = [];
+      for (const b of blocks) {
+        if (b.date && b.date > today && !b.recurringDaily) {
+          futureList.push({ date: b.date, kind: 'Block', start: b.start, title: b.title || 'Blocked' });
+        }
+      }
+      for (const m of meetings) {
+        if (m.date > today) {
+          futureList.push({ date: m.date, kind: 'Meeting', start: m.time, title: m.title || 'Meeting' });
+        }
+      }
+      for (const bk of bookings) {
+        if (bk.date > today) {
+          futureList.push({
+            date: bk.date,
+            kind: 'Booking',
+            start: bk.start,
+            title: `${bk.person || 'Guest'} — ${bk.title || 'Booking'}`
+          });
+        }
+      }
+      futureList.sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`));
+      if (futureList.length) {
+        const first = futureList[0];
+        futureNext = {
+          ...first,
+          dayLabel: first.date === tomorrow ? 'Tomorrow' : formatShortDate(first.date)
+        };
+      }
+    }
+
+    // Build zero-repetition Hero Pill + Subtitle + Next Chip
+    const pillLabels = {
+      FREE: 'Available Now',
+      OCCUPIED: 'Desk Occupied',
+      AWAY: 'Stepped Away',
+      MEETING: 'In a Meeting',
+      BLOCKED: 'Desk Blocked'
+    };
+    const heroPillText = pillLabels[effectiveStatus] || `Desk: ${effectiveStatus}`;
+
+    let heroSub = '';
+    if (activeBlock) {
+      const left = formatDurationMins(activeBlock.endMin - nowMin);
+      const reason = activeBlock.reason || activeBlock.title || 'Scheduled blackout';
+      heroSub = `${reason} · until ${activeBlock.end} (${left} left).`;
+    } else if (activeMeeting) {
+      const left = formatDurationMins(activeMeeting.endMin - nowMin);
+      heroSub = `"${activeMeeting.title}" in progress · ends at ${activeMeeting.end} (${left} left).`;
+    } else if (activeBooking) {
+      const left = formatDurationMins(activeBooking.endMin - nowMin);
+      heroSub = `Reserved by ${activeBooking.person || 'Guest'} (${activeBooking.title || 'Session'}) · until ${activeBooking.end} (${left} left).`;
+    } else if (!isRedundantSubtitle(rawSub, effectiveStatus)) {
+      heroSub = rawSub;
+    } else if (effectiveStatus === 'FREE') {
+      heroSub = todayUpcoming.length
+        ? `Open right now — grab a quick slot before ${todayUpcoming[0].start}.`
+        : 'Wide open for the rest of today. Pick any slot to reserve.';
+    } else if (effectiveStatus === 'BLOCKED') {
+      heroSub = 'Manually locked by Admin — no scheduled block rule active.';
+    } else if (effectiveStatus === 'AWAY') {
+      heroSub = 'Temporarily stepped out — desk remains held.';
+    } else if (effectiveStatus === 'MEETING') {
+      heroSub = 'Currently in a session — please hold walk-up bookings.';
+    } else if (effectiveStatus === 'OCCUPIED') {
+      heroSub = data.currentUser
+        ? `In use by ${data.currentUser} — check calendar for open gaps.`
+        : 'Currently in use — check calendar for open gaps.';
+    }
+
+    // Hero "Next" pill: pick first upcoming event NOT already duplicated in heroSub
+    const nextDistinct = todayUpcoming.find((ev) => !heroSub.includes(ev.title)) || todayUpcoming[0] || null;
+    let heroNextText = 'All clear for the rest of today';
+    if (nextDistinct) {
+      const eta = formatDurationMins(nextDistinct.startMin - nowMin);
+      const windowStr = nextDistinct.end ? ` (${nextDistinct.start}–${nextDistinct.end})` : ` (${nextDistinct.start})`;
+      heroNextText = `Up next in ${eta} · ${nextDistinct.kind}: ${nextDistinct.title}${windowStr}`;
+    } else if (futureNext) {
+      heroNextText = `Next: ${futureNext.dayLabel} ${futureNext.start} · ${futureNext.title}`;
+    }
+
+    // KPI Card 1: Today's Bookings
+    let kpiBookingsText = '0';
+    if (todayBookings.length > 0) {
+      if (todayBookingsEnded.length === 0) {
+        kpiBookingsText = `${todayBookings.length}`;
+      } else {
+        kpiBookingsText = `${todayBookingsRemaining.length} left · ${todayBookingsEnded.length} done`;
+      }
+    }
+
+    // KPI Card 2: Next Meeting (never show stale past meetings or duplicate active meeting title)
+    let kpiMeetingText = 'None upcoming';
+    if (activeMeeting) {
+      kpiMeetingText = `Live · ends ${activeMeeting.end}`;
+    } else if (upcomingMeetings.length > 0) {
+      const nm = upcomingMeetings[0];
+      if (nm.date === today) {
+        kpiMeetingText = `${nm.time} · ${nm.title}`;
+      } else {
+        const dayLabel = nm.date === tomorrow ? 'Tmrw' : formatShortDate(nm.date);
+        kpiMeetingText = `${dayLabel} ${nm.time} · ${nm.title}`;
+      }
+    }
+
+    // KPI Card 3: Admin Blocks (clarify manual locks so BLOCKED + 0 never contradicts)
+    const kpiBlocksText =
+      activeBlockRulesCount === 0 && effectiveStatus === 'BLOCKED' && isManualOverride
+        ? 'Manual lock'
+        : String(activeBlockRulesCount);
+
+    // OLED Lines stay tight (max 20 chars) and informative
+    let oledLine1 = data.oledLine1 || effectiveStatus;
+    let oledLine2 = data.oledLine2 || heroSub;
+    let oledLine3 = nextDistinct
+      ? `NEXT ${nextDistinct.start} ${nextDistinct.title}`
+      : 'NO MORE EVENTS TODAY';
+
+    if (activeBlock) {
+      oledLine1 = 'ADMIN BLOCK';
+      oledLine2 = activeBlock.title || 'Blocked';
+    } else if (activeMeeting) {
+      oledLine1 = 'IN MEETING';
+      oledLine2 = activeMeeting.title || 'Meeting';
+    } else if (activeBooking) {
+      oledLine1 = 'BOOKED';
+      oledLine2 = `${activeBooking.person || ''} ${activeBooking.start}`.trim();
+    } else if (effectiveStatus === 'FREE') {
+      oledLine1 = 'DESK FREE';
+      oledLine2 = 'Available now';
+    }
+
+    return {
+      clock,
+      effectiveStatus,
+      heroPillText,
+      heroSub,
+      heroNextText,
+      kpiBookingsText,
+      kpiMeetingText,
+      kpiBlocksText,
+      pendingReminder,
+      activeBlock,
+      activeMeeting,
+      activeBooking,
+      oledLine1: String(oledLine1).slice(0, 20),
+      oledLine2: String(oledLine2).slice(0, 20),
+      oledLine3: String(oledLine3).slice(0, 20)
+    };
+  }
+
+  function computeFreeWindows(ymd, minGapMinutes = 30) {
+    const clock = getColomboClock();
+    const isToday = ymd === clock.date;
+    const isPastDay = ymd < clock.date;
+    if (isPastDay) return [];
+
+    // Round current time up to next 15-minute mark for clean walk-up suggestions
+    const roundedNow = Math.ceil(clock.minutes / 15) * 15;
+    const startBound = isToday ? Math.max(WORKDAY_START_MIN, roundedNow) : WORKDAY_START_MIN;
+    const endBound = WORKDAY_END_MIN;
+    if (startBound >= endBound) return [];
+
+    const busy = eventsForDate(ymd)
+      .map((e) => ({
+        s: toMinutes(e.start, -1),
+        e: e.end ? toMinutes(e.end, -1) : toMinutes(e.start, -1) + 30
+      }))
+      .filter((x) => x.s >= 0 && x.e > x.s)
+      .sort((a, b) => a.s - b.s);
+
+    const merged = [];
+    for (const iv of busy) {
+      if (!merged.length || iv.s > merged[merged.length - 1].e) {
+        merged.push({ ...iv });
+      } else {
+        merged[merged.length - 1].e = Math.max(merged[merged.length - 1].e, iv.e);
+      }
+    }
+
+    const gaps = [];
+    let cursor = startBound;
+    for (const iv of merged) {
+      if (iv.e <= cursor) continue;
+      if (iv.s > cursor) {
+        const gapEnd = Math.min(iv.s, endBound);
+        if (gapEnd - cursor >= minGapMinutes) {
+          gaps.push({
+            start: minutesToHHMM(cursor),
+            end: minutesToHHMM(gapEnd),
+            duration: gapEnd - cursor
+          });
+        }
+      }
+      cursor = Math.max(cursor, iv.e);
+      if (cursor >= endBound) break;
+    }
+    if (endBound - cursor >= minGapMinutes) {
+      gaps.push({
+        start: minutesToHHMM(cursor),
+        end: minutesToHHMM(endBound),
+        duration: endBound - cursor
+      });
+    }
+    return gaps.slice(0, 3);
+  }
+
+  function checkPendingReminderAlert(rem) {
     if (!rem) return;
     const key = `${rem.id || rem.title}_${rem.date}_${rem.time}`;
     if (key === lastReminderKey) return;
@@ -171,7 +579,11 @@
   async function apiFetch(path, options = {}) {
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
     if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
-    const res = await fetch(path, { ...options, headers });
+    const isGet = !options.method || options.method.toUpperCase() === 'GET';
+    const url = isGet
+      ? `${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`
+      : path;
+    const res = await fetch(url, { cache: 'no-store', ...options, headers });
     const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
     if (res.status === 401 && adminToken && path.startsWith('/api/admin/')) {
       adminToken = '';
@@ -193,21 +605,55 @@
     }
   }
 
-  function setCloudBadge(text, cls) {
+  function setCloudBadge(text, cls, title = '') {
     const el = $('cloudBadge');
     if (!el) return;
     el.textContent = text;
     el.className = `sync-pill ${cls}`;
+    if (title) el.title = title;
   }
 
   function updateDeviceBadgeFromState(data) {
-    const lastSyncMs = data && data.lastDeviceSync ? new Date(data.lastDeviceSync).getTime() : 0;
-    const isFresh = lastSyncMs > 0 && (Date.now() - lastSyncMs) < DEVICE_ONLINE_WINDOW_MS;
-    if (isFresh) {
-      setCloudBadge('Online', 'ok');
-    } else {
-      setCloudBadge('Device Offline', 'warn');
+    if (!lastFetchOk) {
+      setCloudBadge(
+        lastFetchError || 'Cloud Offline',
+        'err',
+        'Cannot reach /api/state on Vercel'
+      );
+      return;
     }
+
+    const rawSync = data && data.lastDeviceSync;
+    const lastSyncMs = rawSync ? new Date(rawSync).getTime() : 0;
+    const validMs = Number.isFinite(lastSyncMs) && lastSyncMs > 0;
+    const ageMs = validMs ? Math.max(0, Date.now() - lastSyncMs) : Infinity;
+    const isOnline = validMs && ageMs < DEVICE_ONLINE_WINDOW_MS;
+
+    const info = (data && data.deviceInfo) || {};
+    const extra = info.ip && info.ip !== '-'
+      ? ` · IP ${info.ip}${info.rssi != null ? ` · RSSI ${info.rssi} dBm` : ''}`
+      : '';
+
+    if (isOnline) {
+      setCloudBadge(
+        'Device Online',
+        'ok',
+        `ESP32 synced ${formatAgo(ageMs)}${extra}`
+      );
+    } else {
+      setCloudBadge(
+        'Device Offline',
+        'warn',
+        validMs
+          ? `ESP32 last seen ${formatAgo(ageMs)} — powered off or disconnected${extra}`
+          : 'No ESP32 heartbeat received yet (firmware must POST to /api/device/sync)'
+      );
+    }
+
+    const syncLabel = validMs
+      ? `${formatAgo(ageMs)} (${new Date(lastSyncMs).toLocaleTimeString('en-GB', { timeZone: TZ, hourCycle: 'h23' })})`
+      : 'Never';
+    setText('admKpiSync', syncLabel);
   }
 
   function eventsForDate(ymd) {
@@ -217,23 +663,26 @@
         out.push({
           kind: 'block',
           id: b.id,
+          date: ymd,
           start: b.start || '',
           end: b.end || '',
           title: b.title || 'Blocked',
-          sub: b.reason || (b.recurringDaily ? 'Daily block' : 'Admin block'),
+          sub: b.reason || (b.recurringDaily ? 'Daily blackout' : 'Admin block'),
           label: `${b.start || ''} ${b.title || 'Blocked'}`
         });
       }
     }
-    for (const m of state.meetings || []) {
-      if (m.date === ymd) {
+    for (const rawM of state.meetings || []) {
+      if (rawM.date === ymd) {
+        const m = normalizeMeeting(rawM);
         out.push({
           kind: 'meeting',
           id: m.id,
+          date: ymd,
           start: m.time || '',
           end: m.end || '',
           title: m.title || 'Meeting',
-          sub: `${m.durationMin || 30}m · Remind ${m.remindBeforeMin ?? 10}m prior`,
+          sub: `${m.durationMin}m · Alert ${m.remindBeforeMin}m prior`,
           label: `${m.time || ''} ${m.title || 'Meeting'}`
         });
       }
@@ -243,6 +692,7 @@
         out.push({
           kind: 'booking',
           id: bk.id,
+          date: ymd,
           start: bk.start || '',
           end: bk.end || '',
           title: `${bk.title || 'Booking'} — ${bk.person || ''}`,
@@ -254,52 +704,57 @@
     return out.sort((a, b) => a.start.localeCompare(b.start));
   }
 
+  function eventPhaseBadge(ev, clock) {
+    if (ev.date < clock.date) return { text: 'ENDED', cls: 'muted', ended: true };
+    if (ev.date > clock.date) return { text: 'SCHEDULED', cls: ev.kind, ended: false };
+    const s = toMinutes(ev.start, 0);
+    const e = ev.end ? toMinutes(ev.end, s + 30) : s + 30;
+    if (clock.minutes >= e) return { text: 'ENDED', cls: 'muted', ended: true };
+    if (clock.minutes >= s && clock.minutes < e) {
+      return { text: `LIVE · ${formatDurationMins(e - clock.minutes)} left`, cls: 'block', ended: false };
+    }
+    return { text: `IN ${formatDurationMins(s - clock.minutes)}`, cls: ev.kind, ended: false };
+  }
+
   function renderOverview() {
-    const st = state.effectiveStatus || 'FREE';
-    const today = getColomboDateStr();
+    const view = computeLiveView(state);
+    const st = view.effectiveStatus;
 
     const pill = $('heroStatusPill');
     if (pill) pill.className = `live-pill ${st}`;
-    setText('heroStatusText', st === 'FREE' ? 'Desk is Free Now' : `Desk: ${st}`);
-    setText('heroStatusSub', state.statusSubtitle || 'Pick a date, choose a time slot, and reserve your spot effortlessly.');
-    setText(
-      'heroNextEvent',
-      state.nextEvent
-        ? `Next: ${state.nextEvent.kind} at ${state.nextEvent.time} — ${state.nextEvent.title}`
-        : 'No upcoming events remaining today'
-    );
+    setText('heroStatusText', view.heroPillText);
+    setText('heroStatusSub', view.heroSub);
+    setText('heroNextEvent', view.heroNextText);
 
-    const todayBookings = (state.bookings || []).filter((b) => b.date === today);
-    setText('statTodayCount', String(todayBookings.length));
-
-    const todayMeetings = (state.meetings || [])
-      .filter((m) => m.date === today)
-      .sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-    setText(
-      'statNextMeeting',
-      todayMeetings.length ? `${todayMeetings[0].time} ${todayMeetings[0].title}` : 'None today'
-    );
-    setText('statBlocksCount', String((state.blocks || []).length));
+    setText('statTodayCount', view.kpiBookingsText);
+    setText('statNextMeeting', view.kpiMeetingText);
+    setText('statBlocksCount', view.kpiBlocksText);
 
     setText('admKpiBookings', String((state.bookings || []).length));
     setText('admKpiMeetings', String((state.meetings || []).length));
     setText('admKpiBlocks', String((state.blocks || []).length));
-    setText(
-      'admKpiSync',
-      state.lastDeviceSync
-        ? new Date(state.lastDeviceSync).toLocaleTimeString('en-GB', { timeZone: TZ })
-        : 'Never'
-    );
+
+    updateDeviceBadgeFromState(state);
+
+    // Subtle dynamic tab title
+    const titleState = view.pendingReminder
+      ? 'Reminder Soon'
+      : st === 'FREE'
+        ? 'Free'
+        : st.charAt(0) + st.slice(1).toLowerCase();
+    document.title = `${view.pendingReminder ? '⏰' : '●'} ${titleState} · DeskMate`;
 
     if (window.DeskMateOLED) {
       window.DeskMateOLED.update({
         effectiveStatus: st,
-        oledLine1: state.oledLine1 || st,
-        oledLine2: state.oledLine2 || state.statusSubtitle || '',
-        oledLine3: state.oledLine3 || '',
-        leds: state.leds || { green: st === 'FREE', red: st !== 'FREE' && st !== 'AWAY' },
-        clock: state.clock || { time: getColomboTimeStr().slice(0, 5) },
-        suggestedBuzzer: state.suggestedBuzzer || 'none'
+        oledLine1: view.oledLine1,
+        oledLine2: view.oledLine2,
+        oledLine3: view.oledLine3,
+        leds: { green: st === 'FREE', red: st !== 'FREE' && st !== 'AWAY' },
+        clock: { time: view.clock.time },
+        suggestedBuzzer: view.pendingReminder
+          ? 'meeting'
+          : (state.buzzerAlert && state.buzzerAlert.pattern) || 'none'
       });
 
       const nonce = (state.buzzerAlert && state.buzzerAlert.nonce) || 0;
@@ -312,35 +767,79 @@
       }
     }
 
-    checkPendingReminderAlert();
+    checkPendingReminderAlert(view.pendingReminder);
   }
 
   function renderDaySchedule() {
-    const selectedDate = $('bkDate')?.value || getColomboDateStr();
-    const today = getColomboDateStr();
-    setText('dayScheduleHeading', selectedDate === today ? "Today's Schedule" : `Schedule for ${selectedDate}`);
+    const clock = getColomboClock();
+    const selectedDate = $('bkDate')?.value || clock.date;
+    setText(
+      'dayScheduleHeading',
+      selectedDate === clock.date ? "Today's Schedule" : `Schedule for ${formatShortDate(selectedDate)}`
+    );
 
     const evs = eventsForDate(selectedDate);
-    setText('dayScheduleCount', `${evs.length} item${evs.length === 1 ? '' : 's'}`);
+    const activeOrNextCount = evs.filter((e) => !eventPhaseBadge(e, clock).ended).length;
+    setText(
+      'dayScheduleCount',
+      evs.length === 0
+        ? 'Wide open'
+        : selectedDate === clock.date && activeOrNextCount !== evs.length
+          ? `${activeOrNextCount} left · ${evs.length - activeOrNextCount} ended`
+          : `${evs.length} item${evs.length === 1 ? '' : 's'}`
+    );
 
     const list = $('dayScheduleList');
     if (!list) return;
+
+    const freeGaps = computeFreeWindows(selectedDate, 30);
+    const gapsHtml = freeGaps.length
+      ? `<div class="list-item" style="flex-wrap:wrap;gap:0.5rem;align-items:center">
+           <small class="muted" style="font-weight:600">Open slots:</small>
+           <div class="btn-group" style="flex-wrap:wrap;gap:0.35rem">
+             ${freeGaps
+               .map(
+                 (g) =>
+                   `<button type="button" class="btn btn-soft btn-sm" data-fill-slot="${g.start}|${g.end}">${g.start}–${g.end} (${formatDurationMins(g.duration)})</button>`
+               )
+               .join('')}
+           </div>
+         </div>`
+      : '';
+
     if (!evs.length) {
-      list.innerHTML = `<div class="list-item"><span>No bookings, meetings, or blocks on ${esc(selectedDate)}. The desk is wide open!</span></div>`;
-      return;
+      list.innerHTML =
+        gapsHtml +
+        `<div class="list-item"><span>No bookings, meetings, or blocks on ${esc(selectedDate)}. Pick any open slot above or choose your own time.</span></div>`;
+    } else {
+      const itemsHtml = evs
+        .map((e) => {
+          const phase = eventPhaseBadge(e, clock);
+          const styleAttr = phase.ended ? ' style="opacity:0.58"' : '';
+          return `
+            <div class="list-item"${styleAttr}>
+              <div>
+                <span class="cal-chip ${e.kind}" style="display:inline-block">${esc(e.kind.toUpperCase())}</span>
+                <span class="cal-chip ${phase.ended ? '' : phase.cls}" style="display:inline-block;margin-left:0.25rem;${phase.ended ? 'opacity:0.7' : ''}">${esc(phase.text)}</span>
+                <strong>${esc(e.title)}</strong>
+                <small>${esc(e.start)}${e.end ? `–${esc(e.end)}` : ''} · ${esc(e.sub)}</small>
+              </div>
+            </div>`;
+        })
+        .join('');
+      list.innerHTML = gapsHtml + itemsHtml;
     }
-    list.innerHTML = evs
-      .map(
-        (e) => `
-      <div class="list-item">
-        <div>
-          <span class="cal-chip ${e.kind}" style="display:inline-block">${esc(e.kind.toUpperCase())}</span>
-          <strong>${esc(e.title)}</strong>
-          <small>${esc(e.start)}${e.end ? `–${esc(e.end)}` : ''} · ${esc(e.sub)}</small>
-        </div>
-      </div>`
-      )
-      .join('');
+
+    list.querySelectorAll('[data-fill-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [s, e] = btn.dataset.fillSlot.split('|');
+        setValue('bkStart', s);
+        setValue('bkEnd', e);
+        updateDurationBadge();
+        toast(`Selected open slot ${s}–${e}`);
+        $('bkPerson')?.focus();
+      });
+    });
   }
 
   function renderCalendar() {
@@ -414,20 +913,32 @@
       return;
     }
 
+    const clock = getColomboClock();
     const ymd = toYMD(calCursor);
-    heading.textContent = calCursor.toLocaleString('en-US', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' });
+    heading.textContent = calCursor.toLocaleString('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric'
+    });
     const evs = eventsForDate(ymd);
     if (!evs.length) {
       container.innerHTML = `<div class="list-item"><span>No bookings, meetings, or blocks on ${esc(ymd)}.</span><button class="btn btn-primary btn-sm" id="quickBookDay">Book This Day</button></div>`;
     } else {
-      container.innerHTML = `<div class="list">${evs.map((e) => `
-        <div class="list-item">
+      container.innerHTML = `<div class="list">${evs
+        .map((e) => {
+          const phase = eventPhaseBadge(e, clock);
+          return `
+        <div class="list-item"${phase.ended ? ' style="opacity:0.6"' : ''}>
           <div>
             <span class="cal-chip ${e.kind}" style="display:inline-block">${esc(e.kind.toUpperCase())}</span>
-            <strong>${esc(e.label)}</strong>
-            <small>${esc(e.start)}${e.end ? ` – ${esc(e.end)}` : ''}</small>
+            <span class="cal-chip" style="display:inline-block;margin-left:0.25rem;opacity:0.8">${esc(phase.text)}</span>
+            <strong>${esc(e.title)}</strong>
+            <small>${esc(e.start)}${e.end ? ` – ${esc(e.end)}` : ''} · ${esc(e.sub)}</small>
           </div>
-        </div>`).join('')}</div>
+        </div>`;
+        })
+        .join('')}</div>
         <div style="margin-top:0.75rem"><button class="btn btn-primary btn-sm" id="quickBookDay">Add Booking on ${esc(ymd)}</button></div>`;
     }
     on('quickBookDay', 'click', () => {
@@ -440,18 +951,50 @@
   function renderMeetingsPublic() {
     const mtList = $('meetingsList');
     if (!mtList) return;
-    const rows = [...(state.meetings || [])].sort((a, b) =>
-      `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)
-    );
-    mtList.innerHTML = rows.length
-      ? rows.map((m) => `
-        <div class="list-item">
+    const clock = getColomboClock();
+    const normalized = (state.meetings || []).map(normalizeMeeting);
+
+    const activeOrUpcoming = normalized
+      .filter((m) => m.date > clock.date || (m.date === clock.date && m.endMin > clock.minutes))
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+    const ended = normalized
+      .filter((m) => m.date < clock.date || (m.date === clock.date && m.endMin <= clock.minutes))
+      .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+
+    const renderRow = (m, isEnded) => {
+      const phase = eventPhaseBadge(
+        { kind: 'meeting', date: m.date, start: m.time, end: m.end },
+        clock
+      );
+      return `
+        <div class="list-item"${isEnded ? ' style="opacity:0.55"' : ''}>
           <div>
+            <span class="cal-chip ${isEnded ? '' : phase.cls}" style="display:inline-block;margin-bottom:0.2rem">${esc(phase.text)}</span>
             <strong>${esc(m.title)}</strong>
-            <small>${esc(m.date)} | ${esc(m.time)} (${esc(m.durationMin || 30)}m) · Remind ${esc(m.remindBeforeMin ?? 10)}m prior${m.notes ? ` · ${esc(m.notes)}` : ''}</small>
+            <small>${esc(m.date === clock.date ? 'Today' : formatShortDate(m.date))} · ${esc(m.time)}–${esc(m.end)} (${esc(m.durationMin)}m) · Alert ${esc(m.remindBeforeMin)}m prior${m.notes ? ` · ${esc(m.notes)}` : ''}</small>
           </div>
-        </div>`).join('')
-      : '<p class="muted">No upcoming meetings scheduled.</p>';
+        </div>`;
+    };
+
+    if (!activeOrUpcoming.length && !ended.length) {
+      mtList.innerHTML = '<p class="muted">No meetings scheduled yet.</p>';
+      return;
+    }
+
+    let html = '';
+    if (activeOrUpcoming.length) {
+      html += activeOrUpcoming.map((m) => renderRow(m, false)).join('');
+    } else {
+      html += '<div class="list-item"><span class="muted">No upcoming meetings — you are clear ahead.</span></div>';
+    }
+
+    if (ended.length) {
+      html += `<div style="margin-top:0.85rem;margin-bottom:0.3rem"><small class="muted" style="font-weight:600;letter-spacing:0.04em">PAST MEETINGS (${ended.length})</small></div>`;
+      html += ended.map((m) => renderRow(m, true)).join('');
+    }
+
+    mtList.innerHTML = html;
   }
 
   function renderAdminLists() {
@@ -474,8 +1017,10 @@
       }
 
       bkWrap.innerHTML = rows.length
-        ? rows.map((b) => `
-          <div class="list-item">
+        ? rows
+            .map(
+              (b) => `
+          <div class="list-item"${b.date < today ? ' style="opacity:0.6"' : ''}>
             <div>
               <strong>${esc(b.title)} — ${esc(b.person)}</strong>
               <small>${esc(b.date)} | ${esc(b.start)}–${esc(b.end)}${b.notes ? ` · ${esc(b.notes)}` : ''}</small>
@@ -484,7 +1029,9 @@
               <button class="btn btn-soft btn-sm" data-edit-bk="${esc(b.id)}">Edit</button>
               <button class="btn btn-outline-danger btn-sm" data-del-bk="${esc(b.id)}">Delete</button>
             </div>
-          </div>`).join('')
+          </div>`
+            )
+            .join('')
         : '<p class="muted">No bookings match your filter.</p>';
 
       bkWrap.querySelectorAll('[data-edit-bk]').forEach((btn) => {
@@ -492,7 +1039,9 @@
       });
       bkWrap.querySelectorAll('[data-del-bk]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const { res, data } = await apiFetch(`/api/bookings/${encodeURIComponent(btn.dataset.delBk)}`, { method: 'DELETE' });
+          const { res, data } = await apiFetch(`/api/bookings/${encodeURIComponent(btn.dataset.delBk)}`, {
+            method: 'DELETE'
+          });
           if (!res.ok) return toast(data.error || 'Delete failed', 'err');
           toast('Booking deleted');
           refreshState();
@@ -502,21 +1051,28 @@
 
     const mtWrap = $('admMeetingsList');
     if (mtWrap) {
-      const rows = [...(state.meetings || [])].sort((a, b) =>
-        `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`)
-      );
+      const clock = getColomboClock();
+      const rows = (state.meetings || [])
+        .map(normalizeMeeting)
+        .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+
       mtWrap.innerHTML = rows.length
-        ? rows.map((m) => `
-          <div class="list-item">
+        ? rows
+            .map((m) => {
+              const isPast = m.date < clock.date || (m.date === clock.date && m.endMin <= clock.minutes);
+              return `
+          <div class="list-item"${isPast ? ' style="opacity:0.6"' : ''}>
             <div>
               <strong>${esc(m.title)}</strong>
-              <small>${esc(m.date)} | ${esc(m.time)} (${esc(m.durationMin || 30)}m) · Remind ${esc(m.remindBeforeMin ?? 10)}m</small>
+              <small>${esc(m.date)} | ${esc(m.time)}–${esc(m.end)} (${esc(m.durationMin)}m) · Remind ${esc(m.remindBeforeMin)}m${isPast ? ' · Ended' : ''}</small>
             </div>
             <div class="btn-group">
               <button class="btn btn-soft btn-sm" data-edit-mt="${esc(m.id)}">Edit</button>
               <button class="btn btn-outline-danger btn-sm" data-del-mt="${esc(m.id)}">Delete</button>
             </div>
-          </div>`).join('')
+          </div>`;
+            })
+            .join('')
         : '<p class="muted">No meetings scheduled.</p>';
 
       mtWrap.querySelectorAll('[data-edit-mt]').forEach((btn) => {
@@ -524,7 +1080,9 @@
       });
       mtWrap.querySelectorAll('[data-del-mt]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const { res, data } = await apiFetch(`/api/meetings/${encodeURIComponent(btn.dataset.delMt)}`, { method: 'DELETE' });
+          const { res, data } = await apiFetch(`/api/meetings/${encodeURIComponent(btn.dataset.delMt)}`, {
+            method: 'DELETE'
+          });
           if (!res.ok) return toast(data.error || 'Delete failed', 'err');
           toast('Meeting deleted');
           refreshState();
@@ -535,19 +1093,25 @@
     const blList = $('blocksList');
     if (blList) {
       blList.innerHTML = (state.blocks || []).length
-        ? state.blocks.map((b) => `
+        ? state.blocks
+            .map(
+              (b) => `
           <div class="list-item">
             <div>
               <strong>${esc(b.title)}</strong>
               <small>${b.recurringDaily ? 'Daily' : esc(b.date)} | ${esc(b.start)}–${esc(b.end)}${b.reason ? ` · ${esc(b.reason)}` : ''}</small>
             </div>
             <button class="btn btn-outline-danger btn-sm" data-del-bl="${esc(b.id)}">Delete</button>
-          </div>`).join('')
+          </div>`
+            )
+            .join('')
         : '<p class="muted">No admin blocks configured.</p>';
 
       blList.querySelectorAll('[data-del-bl]').forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const { res, data } = await apiFetch(`/api/admin/blocks/${encodeURIComponent(btn.dataset.delBl)}`, { method: 'DELETE' });
+          const { res, data } = await apiFetch(`/api/admin/blocks/${encodeURIComponent(btn.dataset.delBl)}`, {
+            method: 'DELETE'
+          });
           if (!res.ok) return toast(data.error || 'Admin login required', 'err');
           toast('Block removed');
           refreshState();
@@ -624,24 +1188,33 @@
     $('themeIconMoon')?.classList.toggle('hidden', theme !== 'dark');
   }
 
+  function renderAll() {
+    renderOverview();
+    renderDaySchedule();
+    renderCalendar();
+    renderMeetingsPublic();
+    renderAdminLists();
+  }
+
   async function refreshState() {
     try {
       const { res, data } = await apiFetch('/api/state');
       if (!res.ok) {
-        setCloudBadge(data.configMissing ? 'Redis Missing' : 'Offline', 'err');
+        lastFetchOk = false;
+        lastFetchError = data.configMissing ? 'Redis Missing' : 'Cloud Offline';
+        setCloudBadge(lastFetchError, 'err', data.error || 'Could not reach /api/state');
         showBanner(data.error || 'Could not reach /api/state');
         return;
       }
+      lastFetchOk = true;
+      lastFetchError = '';
       showBanner('');
       state = data;
-      updateDeviceBadgeFromState(data);
-      renderOverview();
-      renderDaySchedule();
-      renderCalendar();
-      renderMeetingsPublic();
-      renderAdminLists();
+      renderAll();
     } catch (err) {
-      setCloudBadge('Offline', 'err');
+      lastFetchOk = false;
+      lastFetchError = 'Cloud Offline';
+      setCloudBadge('Cloud Offline', 'err', err.message);
       showBanner(`Network error: ${err.message}`);
     }
   }
@@ -697,22 +1270,30 @@
     on('btnViewFullCal', 'click', () => switchTab('calendar'));
 
     on('bkDate', 'change', renderDaySchedule);
-    on('btnDateToday', 'click', () => { setValue('bkDate', getColomboDateStr()); renderDaySchedule(); });
-    on('btnDateTomorrow', 'click', () => { setValue('bkDate', addDaysYMD(getColomboDateStr(), 1)); renderDaySchedule(); });
+    on('btnDateToday', 'click', () => {
+      setValue('bkDate', getColomboDateStr());
+      renderDaySchedule();
+    });
+    on('btnDateTomorrow', 'click', () => {
+      setValue('bkDate', addDaysYMD(getColomboDateStr(), 1));
+      renderDaySchedule();
+    });
     on('bkStart', 'change', updateDurationBadge);
     on('bkEnd', 'change', updateDurationBadge);
 
     document.querySelectorAll('.slot-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
         const s = chip.dataset.slot;
-        if (s === 'morning') { setValue('bkStart', '09:00'); setValue('bkEnd', '12:00'); }
-        else if (s === 'afternoon') { setValue('bkStart', '13:00'); setValue('bkEnd', '17:00'); }
-        else {
+        if (s === 'morning') {
+          setValue('bkStart', '09:00');
+          setValue('bkEnd', '12:00');
+        } else if (s === 'afternoon') {
+          setValue('bkStart', '13:00');
+          setValue('bkEnd', '17:00');
+        } else {
           const mins = s === '30m' ? 30 : s === '1h' ? 60 : 120;
           const startMin = toMinutes($('bkStart')?.value || '09:00');
-          const endMin = Math.min(23 * 60 + 55, startMin + mins);
-          const pad = (n) => String(n).padStart(2, '0');
-          setValue('bkEnd', `${pad(Math.floor(endMin / 60))}:${pad(endMin % 60)}`);
+          setValue('bkEnd', minutesToHHMM(Math.min(23 * 60 + 55, startMin + mins)));
         }
         updateDurationBadge();
       });
@@ -852,19 +1433,22 @@
     on('admClearPastBkBtn', 'click', async () => {
       const todayStr = getColomboDateStr();
       const past = (state.bookings || []).filter((b) => b.date < todayStr);
-      for (const b of past) {
-        await apiFetch(`/api/bookings/${encodeURIComponent(b.id)}`, { method: 'DELETE' });
-      }
+      await Promise.all(
+        past.map((b) => apiFetch(`/api/bookings/${encodeURIComponent(b.id)}`, { method: 'DELETE' }))
+      );
       toast(`Cleared ${past.length} past booking(s)`);
       refreshState();
     });
+
     on('admClearPastMtBtn', 'click', async () => {
-      const todayStr = getColomboDateStr();
-      const past = (state.meetings || []).filter((m) => m.date < todayStr);
-      for (const m of past) {
-        await apiFetch(`/api/meetings/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
-      }
-      toast(`Cleared ${past.length} past meeting(s)`);
+      const clock = getColomboClock();
+      const past = (state.meetings || [])
+        .map(normalizeMeeting)
+        .filter((m) => m.date < clock.date || (m.date === clock.date && m.endMin <= clock.minutes));
+      await Promise.all(
+        past.map((m) => apiFetch(`/api/meetings/${encodeURIComponent(m.id)}`, { method: 'DELETE' }))
+      );
+      toast(`Cleared ${past.length} ended meeting(s)`);
       refreshState();
     });
 
@@ -984,11 +1568,8 @@
     syncAdminView();
     refreshState();
     setInterval(refreshState, 5000);
-    setInterval(() => {
-      if (state && state.lastDeviceSync) {
-        updateDeviceBadgeFromState(state);
-      }
-    }, 2000);
+    setInterval(() => updateDeviceBadgeFromState(state), 2000);
+    setInterval(renderAll, 30000);
   }
 
   document.addEventListener('DOMContentLoaded', init);
