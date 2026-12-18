@@ -273,7 +273,7 @@ function dmGetPreStartBooking(ctx) {
   if (
     ctx.active.kind === 'none' &&
     next &&
-    next.kind === 'booking' &&
+    (next.kind === 'booking' || next.kind === 'meeting') &&
     next.startEp > now.epochSec &&
     (next.startEp - now.epochSec) <= CHECKIN_EARLY_SEC
   ) {
@@ -292,7 +292,7 @@ function dmSessionMatches(ds, ctx) {
   const preStart = dmGetPreStartBooking(ctx);
   if (preStart) {
     if (ds.activeId && preStart.id) return ds.activeId === preStart.id;
-    return !preStart.id && ds.activeKind === 'booking';
+    return !preStart.id && ds.activeKind === preStart.kind;
   }
   return false;
 }
@@ -647,7 +647,7 @@ function buildLivePayload(state, ctx) {
     line1 = 'TEMP OUT';
     line2 = 'Press B1 to return';
   } else if (active.kind === 'meeting') {
-    line1 = 'IN MEETING';
+    line1 = arrived ? 'IN MEETING' : 'ARRIVE? B1';
     line2 = active.title || 'Meeting';
   } else if (active.kind === 'booking') {
     line1 = arrived ? 'IN DESK' : 'ARRIVE? B1';
