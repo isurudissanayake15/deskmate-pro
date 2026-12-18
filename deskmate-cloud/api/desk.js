@@ -574,10 +574,42 @@ function buildLivePayload(state, ctx) {
 // ---------------- Upstash Redis REST Client ----------------
 
 function getRedisConfig() {
-  const url = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
-  const token = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
-  return { url: url, token: token, ok: Boolean(url && token) };
+  function cleanUrl(v) {
+    return String(v || '').trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+  }
+  function cleanToken(v) {
+    return String(v || '').trim().replace(/^["']|["']$/g, '');
+  }
+
+  const upstashUrl = cleanUrl(process.env.UPSTASH_REDIS_REST_URL);
+  const upstashToken = cleanToken(process.env.UPSTASH_REDIS_REST_TOKEN);
+  if (upstashUrl && upstashToken) {
+    return { url: upstashUrl, token: upstashToken, ok: true };
+  }
+
+  const kvUrl = cleanUrl(process.env.KV_REST_API_URL);
+  const kvToken = cleanToken(process.env.KV_REST_API_TOKEN);
+  if (kvUrl && kvToken) {
+    return { url: kvUrl, token: kvToken, ok: true };
+  }
+
+  // Fallback for custom-prefixed Vercel integration keys (e.g. MYDB_KV_REST_API_URL)
+  const keys = Object.keys(process.env || {});
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (k.endsWith('_UPSTASH_REDIS_REST_URL') || k.endsWith('_KV_REST_API_URL')) {
+      const tokenKey = k.replace(/_URL$/, '_TOKEN');
+      const u = cleanUrl(process.env[k]);
+      const t = cleanToken(process.env[tokenKey]);
+      if (u && t && /^https?:\/\//i.test(u)) {
+        return { url: u, token: t, ok: true };
+      }
+    }
+  }
+
+  return { url: '', token: '', ok: false };
 }
+
 
 async function redisExec(commandArray) {
   const cfg = getRedisConfig();
