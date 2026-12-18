@@ -334,7 +334,14 @@
       body: opts.body ? JSON.stringify(opts.body) : undefined,
       cache: 'no-store'
     });
-    const data = await resp.json().catch(() => ({ ok: false, error: 'Bad server response' }));
+    const rawText = await resp.text();
+    let data;
+    try {
+      data = rawText ? JSON.parse(rawText) : { ok: false, error: `Empty response (HTTP ${resp.status})` };
+    } catch (_) {
+      const snippet = rawText.replace(/\s+/g, ' ').trim().slice(0, 140);
+      data = { ok: false, error: `HTTP ${resp.status}: ${snippet || 'Non-JSON response'}` };
+    }
     if (resp.status === 401 && opts.auth) {
       adminToken = '';
       safeDel(TOKEN_KEY);
@@ -530,13 +537,14 @@
     const isPreStart = Boolean(
       !active &&
       next &&
-      next.kind === 'spot' &&
+      (next.kind === 'spot' || next.kind === 'reminder') &&
       next.startEp > now.epochSec &&
       (next.startEp - now.epochSec) <= CHECKIN_EARLY_SEC
     );
     if (isPreStart) {
       if (ds.activeId && next.id) return ds.activeId === next.id;
-      return !next.id && ds.activeKind === 'booking';
+      const expectedKind = next.kind === 'reminder' ? 'meeting' : 'booking';
+      return !next.id && ds.activeKind === expectedKind;
     }
     return false;
   }
@@ -597,7 +605,10 @@
     const metaRow = $('heroSessionMeta');
     if (metaRow) {
       const chips = [];
-      if (active && active.kind === 'booking' && liveDs.arrived) chips.push('<span class="badge">ARRIVED (B1)</span>');
+      if (active && (active.kind === 'booking' || active.kind === 'meeting')) {
+        if (liveDs.arrived) chips.push('<span class="badge">ARRIVED (B1)</span>');
+        else if (eff !== 'AWAY') chips.push('<span class="badge">WAITING ARRIVAL (B1)</span>');
+      }
       if (active && active.kind === 'meeting') chips.push('<span class="badge purple">REMINDER ON</span>');
       if (liveDs.tempOut) chips.push('<span class="badge blue">TEMP OUT</span>');
       if (liveDs.tempOutCount > 0) chips.push(`<span class="badge ended">TEMP OUT ×${Number(liveDs.tempOutCount)}</span>`);
@@ -692,7 +703,16 @@
       $('previewModeBadge').textContent = 'PREVIEW: ' + (simMode === 'MEETING' ? 'REMINDER' : simMode);
       $('previewModeBadge').className = 'badge blue';
     } else {
-      const waitingArrive = Boolean(active && active.kind === 'booking' && !ds.arrived && eff !== 'AWAY');
+      const waitingArrive = Boolean(
+        active &&
+        (active.kind === 'booking' || active.kind === 'meeting') &&
+        !ds.arrived &&
+        eff !== 'AWAY'
+      );
+      if (waitingArrive) {
+        l1 = 'ARRIVE? B1';
+        l2 = active.title || l2;
+      }
       scenario = waitingArrive ? 'ARRIVE' : eff;
       footer = (eff === 'FREE') ? 'B1:BOOK   HOLD B1:1H'
              : (eff === 'BLOCKED') ? 'B2:SYNC STATE'
