@@ -267,13 +267,75 @@ function dmComputeSessionContext(state) {
   };
 }
 
+function dmGetPreStartBooking(ctx) {
+  const now = ctx.now;
+  const next = ctx.next;
+  if (
+    ctx.active.kind === 'none' &&
+    next &&
+    next.kind === 'booking' &&
+    next.startEp > now.epochSec &&
+    (next.startEp - now.epochSec) <= CHECKIN_EARLY_SEC
+  ) {
+    return next;
+  }
+  return null;
+}
+
+function dmSessionMatches(ds, ctx) {
+  if (!ds) return false;
+  const active = ctx.active;
+  if (active.kind === 'booking' || active.kind === 'meeting') {
+    if (ds.activeId && active.id) return ds.activeId === active.id;
+    return !active.id && ds.activeKind === active.kind;
+  }
+  const preStart = dmGetPreStartBooking(ctx);
+  if (preStart) {
+    if (ds.activeId && preStart.id) return ds.activeId === preStart.id;
+    return !preStart.id && ds.activeKind === 'booking';
+  }
+  return false;
+}
+
+function dmResetSessionKeepMeta(state) {
+  const ds = dmEnsureSession(state);
+  state.deviceSession = Object.assign(dmEmptySession(), {
+    lastEventId: ds.lastEventId || '',
+    lastEnded: ds.lastEnded || null
+  });
+}
+
+function dmReconcileExpiredSession(state, ctx) {
+  const ds = dmEnsureSession(state);
+  const matches = dmSessionMatches(ds, ctx);
+  const hasSessionState = Boolean(
+    ds.activeId ||
+    (ds.activeKind && ds.activeKind !== 'none') ||
+    ds.arrived ||
+    ds.tempOut ||
+    ds.tempOutAt ||
+    Number(ds.tempOutCount) > 0
+  );
+  const hasStaleSessionNote =
+    ctx.active.kind === 'none' &&
+    /^(Arrived at |Temp out since |Returned at )/i.test(String(state.statusNote || '').trim());
+
+  if (matches || (!hasSessionState && !hasStaleSessionNote)) return false;
+
+  // Booking/meeting completed: clear arrival/return/temp-out and set desk FREE
+  dmResetSessionKeepMeta(state);
+  state.deskStatus = 'FREE';
+  state.currentUser = '';
+  state.statusNote = '';
+  return true;
+}
+
 function dmApplySessionAction(state, evt) {
   if (!state || typeof state !== 'object' || !evt || typeof evt !== 'object' || !evt.action) {
     return false;
   }
   const id = evt.id ? String(evt.id) : '';
   const action = String(evt.action);
-  const kind = evt.kind ? String(evt.kind) : '';
   const targetId = evt.targetId ? String(evt.targetId) : '';
 
   const ds = dmEnsureSession(state);
@@ -282,12 +344,30 @@ function dmApplySessionAction(state, evt) {
   const ctx = dmComputeSessionContext(state);
   const now = ctx.now;
   const active = ctx.active;
-  const next = ctx.next;
+  const preStart = dmGetPreStartBooking(ctx);
 
-  const resolvedKind = (kind && kind !== 'none')
-    ? kind
-    : (active.kind !== 'none' ? active.kind : (next ? next.kind : 'booking'));
-  const resolvedId = targetId || active.id || (next ? next.id : '');
+  let slot = null;
+  if (active.kind === 'booking' || active.kind === 'meeting') {
+    slot = active;
+  } else if (action === 'confirm_arrival' && preStart) {
+    slot = preStart;
+  } else if (
+    (action === 'temp_out' || action === 'return_desk' || action === 'end_session') &&
+    preStart &&
+    ds.arrived &&
+    dmSessionMatches(ds, ctx)
+  ) {
+    slot = preStart;
+  }
+
+  // Ignore late/stale events once the booked time has completed
+  if (!slot || (targetId && slot.id && targetId !== slot.id)) {
+    if (id) ds.lastEventId = id;
+    return false;
+  }
+
+  const resolvedKind = slot.kind;
+  const resolvedId = slot.id;
 
   if (action === 'confirm_arrival') {
     ds.activeKind = resolvedKind;
@@ -357,6 +437,7 @@ function dmApplySessionAction(state, evt) {
     ds.tempOutCount = 0;
     ds.lastEnded = { kind: resolvedKind, title: endedTitle, at: now.iso };
     state.deskStatus = 'FREE';
+    state.currentUser = '';
     state.statusNote = '';
   } else {
     return false;
@@ -483,7 +564,6 @@ function parseRoute(req) {
   return mapped;
 }
 
-
 async function parseBody(req) {
   if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
     return req.body;
@@ -543,24 +623,10 @@ function findConflict(state, date, startMin, endMin, excludeId) {
 
 function buildLivePayload(state, ctx) {
   const ds = dmEnsureSession(state);
-  const now = ctx.now;
   const active = ctx.active;
   const next = ctx.next;
 
-  const sessionMatchesActive =
-    active.kind !== 'none' &&
-    ((ds.activeId && active.id && ds.activeId === active.id) ||
-      (!active.id && ds.activeKind === active.kind));
-  const sessionMatchesPreStart =
-    active.kind === 'none' &&
-    next &&
-    next.kind === 'booking' &&
-    next.startEp > now.epochSec &&
-    (next.startEp - now.epochSec) <= CHECKIN_EARLY_SEC &&
-    ((ds.activeId && next.id && ds.activeId === next.id) ||
-      (!next.id && ds.activeKind === 'booking'));
-  const sessionMatches = Boolean(sessionMatchesActive || sessionMatchesPreStart);
-
+  const sessionMatches = dmSessionMatches(ds, ctx);
   const arrived = sessionMatches ? Boolean(ds.arrived) : false;
   const tempOut = sessionMatches ? Boolean(ds.tempOut) : false;
 
@@ -641,7 +707,6 @@ function getRedisConfig() {
 
   return { url: '', token: '', ok: false };
 }
-
 
 async function redisExec(commandArray) {
   const cfg = getRedisConfig();
@@ -772,6 +837,9 @@ module.exports = async function handler(req, res) {
     // GET /api/state
     if (method === 'GET' && route === 'state') {
       const ctx = dmComputeSessionContext(state);
+      if (dmReconcileExpiredSession(state, ctx)) {
+        await saveState(state);
+      }
       const live = buildLivePayload(state, ctx);
       return sendJson(res, 200, {
         ok: true,
@@ -801,6 +869,10 @@ module.exports = async function handler(req, res) {
       }
       const nowPre = dmGetColomboNow();
       let changed = false;
+      let ctx = dmComputeSessionContext(state);
+      if (dmReconcileExpiredSession(state, ctx)) {
+        changed = true;
+      }
 
       if (method === 'POST') {
         const body = await parseBody(req);
@@ -814,6 +886,7 @@ module.exports = async function handler(req, res) {
         changed = true;
         if (body.event && typeof body.event === 'object' && body.event.action) {
           dmApplySessionAction(state, body.event);
+          ctx = dmComputeSessionContext(state);
         }
       }
 
@@ -821,7 +894,6 @@ module.exports = async function handler(req, res) {
         await saveState(state);
       }
 
-      const ctx = dmComputeSessionContext(state);
       const live = buildLivePayload(state, ctx);
       const ds = dmEnsureSession(state);
       const alertPattern = ctx.pendingReminder
@@ -895,7 +967,12 @@ module.exports = async function handler(req, res) {
       if (method === 'DELETE') {
         state.bookings.splice(idx, 1);
         const ds = dmEnsureSession(state);
-        if (ds.activeId === id) state.deviceSession = dmEmptySession();
+        if (ds.activeId === id) {
+          dmResetSessionKeepMeta(state);
+          state.deskStatus = 'FREE';
+          state.currentUser = '';
+          state.statusNote = '';
+        }
         await saveState(state);
         return sendJson(res, 200, { ok: true });
       }
@@ -969,7 +1046,12 @@ module.exports = async function handler(req, res) {
       if (method === 'DELETE') {
         state.meetings.splice(idx, 1);
         const ds = dmEnsureSession(state);
-        if (ds.activeId === id) state.deviceSession = dmEmptySession();
+        if (ds.activeId === id) {
+          dmResetSessionKeepMeta(state);
+          state.deskStatus = 'FREE';
+          state.currentUser = '';
+          state.statusNote = '';
+        }
         await saveState(state);
         return sendJson(res, 200, { ok: true });
       }
@@ -1056,12 +1138,7 @@ module.exports = async function handler(req, res) {
       state.deskStatus = st;
       state.currentUser = String(body.currentUser || '').trim();
       state.statusNote = String(body.statusNote || '').trim();
-      if (st === 'FREE') {
-        const ds = dmEnsureSession(state);
-        ds.arrived = false;
-        ds.tempOut = false;
-        ds.tempOutAt = null;
-      }
+      dmResetSessionKeepMeta(state);
       await saveState(state);
       return sendJson(res, 200, { ok: true, deskStatus: st });
     }
@@ -1088,9 +1165,14 @@ module.exports = async function handler(req, res) {
     // POST /api/admin/session-action
     if (method === 'POST' && route === 'admin/session-action') {
       if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
+      const ctx = dmComputeSessionContext(state);
+      const reconciled = dmReconcileExpiredSession(state, ctx);
       const body = await parseBody(req);
       const ok = dmApplySessionAction(state, body);
-      if (!ok) return sendJson(res, 400, { ok: false, error: 'Invalid session action.' });
+      if (!ok) {
+        if (reconciled) await saveState(state);
+        return sendJson(res, 400, { ok: false, error: 'No active booking or meeting for this action.' });
+      }
       await saveState(state);
       return sendJson(res, 200, { ok: true, deviceSession: dmEnsureSession(state) });
     }
