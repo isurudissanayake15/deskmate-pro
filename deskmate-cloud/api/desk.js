@@ -1,389 +1,51 @@
-'use strict';
+import crypto from 'node:crypto';
 
-const crypto = require('crypto');
+const DB_KEY = 'deskmate:v4:db';
+const TZ_NAME = 'Asia/Colombo';
+const TZ_OFFSET_MIN = 330; // UTC+05:30 (no DST)
+const TZ_OFFSET_MS = TZ_OFFSET_MIN * 60 * 1000;
+const MAX_LOGS = 200;
+const BUZZER_TTL_MS = 25 * 1000;
 
-const STATE_KEY = 'deskmate:pro:state:v2';
-const DM_COLOMBO_OFFSET_SEC = 5 * 3600 + 30 * 60; // UTC+05:30 (no DST)
-const CHECKIN_EARLY_SEC = 900; // 15 min before booking start
-const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
-const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
-const HM_RE = /^\d{2}:\d{2}$/;
+/* ----------------------------- Helpers ----------------------------- */
 
-// ---------------- Time & Session Helpers ----------------
-
-function dmYmdHmToEpochSec(ymd, hm) {
-  if (typeof ymd !== 'string' || typeof hm !== 'string') return 0;
-  const dParts = ymd.trim().split('-').map(Number);
-  const tParts = hm.trim().split(':').map(Number);
-  if (dParts.length !== 3 || tParts.length < 2) return 0;
-  const y = dParts[0], mo = dParts[1], d = dParts[2];
-  const h = tParts[0], mi = tParts[1];
-  if (
-    !Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d) ||
-    !Number.isFinite(h) || !Number.isFinite(mi)
-  ) return 0;
-  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59) return 0;
-  return Math.floor(Date.UTC(y, mo - 1, d, h, mi, 0) / 1000) - DM_COLOMBO_OFFSET_SEC;
+function cleanEnv(val) {
+  if (val == null) return '';
+  return String(val).trim().replace(/^['"]+|['"]+$/g, '');
 }
 
-function dmGetColomboNow() {
-  const nowMs = Date.now();
-  const c = new Date(nowMs + DM_COLOMBO_OFFSET_SEC * 1000);
-  const y = c.getUTCFullYear();
-  const mo = String(c.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(c.getUTCDate()).padStart(2, '0');
-  const h = c.getUTCHours();
-  const mi = c.getUTCMinutes();
-  return {
-    iso: new Date(nowMs).toISOString(),
-    epochSec: Math.floor(nowMs / 1000),
-    date: y + '-' + mo + '-' + d,
-    time: String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0'),
-    minutes: h * 60 + mi
-  };
+function getRedisConfig() {
+  const url = cleanEnv(process.env.UPSTASH_REDIS_REST_URL).replace(/\/+$/, '');
+  const token = cleanEnv(process.env.UPSTASH_REDIS_REST_TOKEN);
+  return { url, token };
 }
 
-function dmToMin(hm) {
-  if (typeof hm !== 'string' || hm.indexOf(':') === -1) return -1;
-  const parts = hm.trim().split(':').map(Number);
-  if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) return -1;
-  if (parts[0] < 0 || parts[0] > 23 || parts[1] < 0 || parts[1] > 59) return -1;
-  return parts[0] * 60 + parts[1];
+function getAdminPassword() {
+  return cleanEnv(process.env.ADMIN_PASSWORD || process.env.ADMIN_PIN);
 }
 
-function dmMinToHm(total) {
-  const n = Number(total);
-  const c = Math.max(0, Math.min(23 * 60 + 59, Math.round(Number.isFinite(n) ? n : 0)));
-  return String(Math.floor(c / 60)).padStart(2, '0') + ':' + String(c % 60).padStart(2, '0');
+function getTokenSecret() {
+  const explicit = cleanEnv(process.env.ADMIN_TOKEN_SECRET);
+  if (explicit) return explicit;
+  const fallbackSeed = `${getAdminPassword()}|${getRedisConfig().token}|deskmate-v4`;
+  return crypto.createHash('sha256').update(fallbackSeed).digest('hex');
 }
 
-function dmSafeEpochFromIso(iso) {
-  if (!iso) return 0;
-  const ms = new Date(iso).getTime();
-  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+function getDeviceApiKey() {
+  return cleanEnv(process.env.DEVICE_API_KEY);
 }
 
-function dmEmptySession() {
-  return {
-    activeKind: 'none',
-    activeId: '',
-    arrived: false,
-    arrivalAt: null,
-    tempOut: false,
-    tempOutAt: null,
-    tempOutCount: 0,
-    lastEventId: '',
-    lastEnded: null
-  };
+function sendJson(res, status, payload) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.end(JSON.stringify(payload));
 }
 
-function dmEnsureSession(state) {
-  if (!state || typeof state !== 'object') return dmEmptySession();
-  if (!state.deviceSession || typeof state.deviceSession !== 'object') {
-    state.deviceSession = dmEmptySession();
-  }
-  return state.deviceSession;
-}
-
-function dmDefaultState() {
-  return {
-    deskStatus: 'FREE',
-    currentUser: '',
-    statusNote: '',
-    bookings: [],
-    meetings: [],
-    blocks: [],
-    buzzerAlert: { pattern: 'none', nonce: 0, at: null },
-    lastDeviceSync: null,
-    deviceInfo: null,
-    deviceSession: dmEmptySession()
-  };
-}
-
-function dmNormalizeState(raw) {
-  const base = dmDefaultState();
-  if (!raw || typeof raw !== 'object') return base;
-  return {
-    deskStatus: typeof raw.deskStatus === 'string' && raw.deskStatus ? raw.deskStatus.toUpperCase() : 'FREE',
-    currentUser: typeof raw.currentUser === 'string' ? raw.currentUser : '',
-    statusNote: typeof raw.statusNote === 'string' ? raw.statusNote : '',
-    bookings: Array.isArray(raw.bookings) ? raw.bookings.filter(Boolean) : [],
-    meetings: Array.isArray(raw.meetings) ? raw.meetings.filter(Boolean) : [],
-    blocks: Array.isArray(raw.blocks) ? raw.blocks.filter(Boolean) : [],
-    buzzerAlert: raw.buzzerAlert && typeof raw.buzzerAlert === 'object'
-      ? {
-          pattern: typeof raw.buzzerAlert.pattern === 'string' ? raw.buzzerAlert.pattern : 'none',
-          nonce: Number.isFinite(Number(raw.buzzerAlert.nonce)) ? Number(raw.buzzerAlert.nonce) : 0,
-          at: raw.buzzerAlert.at || null
-        }
-      : { pattern: 'none', nonce: 0, at: null },
-    lastDeviceSync: raw.lastDeviceSync || null,
-    deviceInfo: raw.deviceInfo && typeof raw.deviceInfo === 'object' ? raw.deviceInfo : null,
-    deviceSession: raw.deviceSession && typeof raw.deviceSession === 'object'
-      ? Object.assign(dmEmptySession(), raw.deviceSession)
-      : dmEmptySession()
-  };
-}
-
-function dmNormalizeMeetings(rawMeetings) {
-  const out = [];
-  const arr = Array.isArray(rawMeetings) ? rawMeetings.filter(Boolean) : [];
-  for (let i = 0; i < arr.length; i++) {
-    const m = arr[i];
-    const startMin = dmToMin(m.time);
-    if (startMin < 0) continue;
-    const dur = Math.max(5, Number(m.durationMin) || 30);
-    const endStr = m.end && dmToMin(m.end) > startMin ? m.end : dmMinToHm(startMin + dur);
-    out.push(Object.assign({}, m, {
-      durationMin: dur,
-      remindBeforeMin: Math.max(0, Number(m.remindBeforeMin !== undefined ? m.remindBeforeMin : 10)),
-      end: endStr,
-      startMin: startMin,
-      endMin: dmToMin(endStr)
-    }));
-  }
-  return out;
-}
-
-function dmComputeSessionContext(state) {
-  const now = dmGetColomboNow();
-  const safeState = state && typeof state === 'object' ? state : {};
-  const bookings = Array.isArray(safeState.bookings) ? safeState.bookings.filter(Boolean) : [];
-  const meetings = dmNormalizeMeetings(safeState.meetings);
-  const blocks = Array.isArray(safeState.blocks) ? safeState.blocks.filter(Boolean) : [];
-
-  let activeBlock = null;
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i];
-    const s = dmToMin(b.start);
-    const e = dmToMin(b.end);
-    if (s >= 0 && e > s && (b.recurringDaily || b.date === now.date) && now.minutes >= s && now.minutes < e) {
-      activeBlock = b;
-      break;
-    }
-  }
-
-  let activeMeeting = null;
-  for (let i = 0; i < meetings.length; i++) {
-    const m = meetings[i];
-    if (m.date === now.date && now.minutes >= m.startMin && now.minutes < m.endMin) {
-      activeMeeting = m;
-      break;
-    }
-  }
-
-  let activeBooking = null;
-  for (let i = 0; i < bookings.length; i++) {
-    const bk = bookings[i];
-    const s = dmToMin(bk.start);
-    const e = dmToMin(bk.end);
-    if (s >= 0 && e > s && bk.date === now.date && now.minutes >= s && now.minutes < e) {
-      activeBooking = bk;
-      break;
-    }
-  }
-
-  let pendingReminder = null;
-  for (let i = 0; i < meetings.length; i++) {
-    const m = meetings[i];
-    if (m.date !== now.date) continue;
-    const remindAt = Math.max(0, m.startMin - m.remindBeforeMin);
-    if (now.minutes >= remindAt && now.minutes < m.startMin) {
-      pendingReminder = m;
-      break;
-    }
-  }
-
-  const upcoming = [];
-  for (let i = 0; i < meetings.length; i++) {
-    const m = meetings[i];
-    const sEp = dmYmdHmToEpochSec(m.date, m.time);
-    if (sEp > now.epochSec) {
-      upcoming.push({
-        kind: 'meeting',
-        id: m.id || '',
-        title: m.title || 'Meeting',
-        start: m.time,
-        end: m.end,
-        startEp: sEp,
-        endEp: dmYmdHmToEpochSec(m.date, m.end)
-      });
-    }
-  }
-  for (let i = 0; i < bookings.length; i++) {
-    const bk = bookings[i];
-    const sEp = dmYmdHmToEpochSec(bk.date, bk.start);
-    if (sEp > now.epochSec) {
-      upcoming.push({
-        kind: 'booking',
-        id: bk.id || '',
-        title: ((bk.person || '') + ' ' + (bk.title || 'Booking')).trim(),
-        start: bk.start,
-        end: bk.end,
-        startEp: sEp,
-        endEp: dmYmdHmToEpochSec(bk.date, bk.end)
-      });
-    }
-  }
-  upcoming.sort(function (a, b) { return a.startEp - b.startEp; });
-  const next = upcoming.length ? upcoming[0] : null;
-
-  let active = { kind: 'none', id: '', title: '', startEp: 0, endEp: 0 };
-  if (activeBlock) {
-    const dStr = activeBlock.recurringDaily ? now.date : activeBlock.date;
-    active = {
-      kind: 'block',
-      id: activeBlock.id || '',
-      title: activeBlock.title || 'Blocked',
-      startEp: dmYmdHmToEpochSec(dStr, activeBlock.start),
-      endEp: dmYmdHmToEpochSec(dStr, activeBlock.end)
-    };
-  } else if (activeMeeting) {
-    active = {
-      kind: 'meeting',
-      id: activeMeeting.id || '',
-      title: activeMeeting.title || 'Meeting',
-      startEp: dmYmdHmToEpochSec(activeMeeting.date, activeMeeting.time),
-      endEp: dmYmdHmToEpochSec(activeMeeting.date, activeMeeting.end)
-    };
-  } else if (activeBooking) {
-    active = {
-      kind: 'booking',
-      id: activeBooking.id || '',
-      title: ((activeBooking.person || '') + ' ' + (activeBooking.title || 'Booking')).trim(),
-      startEp: dmYmdHmToEpochSec(activeBooking.date, activeBooking.start),
-      endEp: dmYmdHmToEpochSec(activeBooking.date, activeBooking.end)
-    };
-  }
-
-  return {
-    now: now,
-    active: active,
-    next: next,
-    activeBlock: activeBlock,
-    activeMeeting: activeMeeting,
-    activeBooking: activeBooking,
-    pendingReminder: pendingReminder
-  };
-}
-
-function dmApplySessionAction(state, evt) {
-  if (!state || typeof state !== 'object' || !evt || typeof evt !== 'object' || !evt.action) {
-    return false;
-  }
-  const id = evt.id ? String(evt.id) : '';
-  const action = String(evt.action);
-  const kind = evt.kind ? String(evt.kind) : '';
-  const targetId = evt.targetId ? String(evt.targetId) : '';
-
-  const ds = dmEnsureSession(state);
-  if (id && ds.lastEventId === id) return false;
-
-  const ctx = dmComputeSessionContext(state);
-  const now = ctx.now;
-  const active = ctx.active;
-  const next = ctx.next;
-
-  const resolvedKind = (kind && kind !== 'none')
-    ? kind
-    : (active.kind !== 'none' ? active.kind : (next ? next.kind : 'booking'));
-  const resolvedId = targetId || active.id || (next ? next.id : '');
-
-  if (action === 'confirm_arrival') {
-    ds.activeKind = resolvedKind;
-    ds.activeId = resolvedId;
-    ds.arrived = true;
-    ds.arrivalAt = now.iso;
-    ds.tempOut = false;
-    ds.tempOutAt = null;
-    state.deskStatus = resolvedKind === 'meeting' ? 'MEETING' : 'OCCUPIED';
-    state.statusNote = 'Arrived at ' + now.time + ' (B1)';
-  } else if (action === 'temp_out') {
-    ds.activeKind = resolvedKind;
-    ds.activeId = resolvedId;
-    ds.arrived = true;
-    ds.tempOut = true;
-    ds.tempOutAt = now.iso;
-    ds.tempOutCount = (Number(ds.tempOutCount) || 0) + 1;
-    state.deskStatus = 'AWAY';
-    state.statusNote = 'Temp out since ' + now.time;
-  } else if (action === 'return_desk') {
-    ds.activeKind = resolvedKind;
-    ds.activeId = resolvedId;
-    ds.arrived = true;
-    ds.tempOut = false;
-    ds.tempOutAt = null;
-    state.deskStatus = resolvedKind === 'meeting' ? 'MEETING' : 'OCCUPIED';
-    state.statusNote = 'Returned at ' + now.time;
-  } else if (action === 'end_session') {
-    let endedTitle = active.title || resolvedKind;
-    if (resolvedKind === 'booking' && Array.isArray(state.bookings)) {
-      const idx = state.bookings.findIndex(function (b) { return b && b.id === resolvedId; });
-      if (idx >= 0) {
-        const bk = state.bookings[idx];
-        const sMin = dmToMin(bk.start);
-        const eMin = dmToMin(bk.end);
-        endedTitle = ((bk.person || '') + ' — ' + (bk.title || 'Booking')).trim();
-        if (bk.date === now.date && sMin >= 0 && now.minutes > sMin && (eMin < 0 || now.minutes < eMin)) {
-          bk.end = now.time;
-          bk.endedEarly = true;
-        } else if (bk.date > now.date || (bk.date === now.date && (sMin < 0 || now.minutes <= sMin))) {
-          state.bookings.splice(idx, 1);
-        }
-      }
-    } else if (resolvedKind === 'meeting' && Array.isArray(state.meetings)) {
-      const idx = state.meetings.findIndex(function (m) { return m && m.id === resolvedId; });
-      if (idx >= 0) {
-        const mt = state.meetings[idx];
-        const sMin = dmToMin(mt.time);
-        const origDur = Math.max(5, Number(mt.durationMin) || 30);
-        const eMin = sMin >= 0 ? sMin + origDur : -1;
-        endedTitle = mt.title || 'Meeting';
-        if (mt.date === now.date && sMin >= 0 && now.minutes > sMin && now.minutes < eMin) {
-          mt.durationMin = Math.max(1, now.minutes - sMin);
-          mt.end = now.time;
-          mt.endedEarly = true;
-        } else if (mt.date > now.date || (mt.date === now.date && (sMin < 0 || now.minutes <= sMin))) {
-          state.meetings.splice(idx, 1);
-        }
-      }
-    }
-    ds.activeKind = 'none';
-    ds.activeId = '';
-    ds.arrived = false;
-    ds.arrivalAt = null;
-    ds.tempOut = false;
-    ds.tempOutAt = null;
-    ds.tempOutCount = 0;
-    ds.lastEnded = { kind: resolvedKind, title: endedTitle, at: now.iso };
-    state.deskStatus = 'FREE';
-    state.statusNote = '';
-  } else {
-    return false;
-  }
-
-  if (id) ds.lastEventId = id;
-  return true;
-}
-
-// ---------------- Auth, Validation & Utility Helpers ----------------
-
-function makeId(prefix) {
-  return prefix + '_' + Date.now() + '_' + crypto.randomBytes(3).toString('hex');
-}
-
-function b64urlEncode(str) {
-  return Buffer.from(str, 'utf8')
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '');
-}
-
-function b64urlDecode(str) {
-  let b64 = String(str).replace(/-/g, '+').replace(/_/g, '/');
-  while (b64.length % 4) b64 += '=';
-  return Buffer.from(b64, 'base64').toString('utf8');
+function setCors(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Device-Key');
 }
 
 function safeEqual(a, b) {
@@ -392,715 +54,1341 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-function getTokenSecret() {
-  if (process.env.ADMIN_TOKEN_SECRET) return String(process.env.ADMIN_TOKEN_SECRET);
-  return crypto.createHash('sha256')
-    .update('deskmate-pro:' + String(process.env.ADMIN_PASSWORD || ''))
-    .digest('hex');
+function b64urlEncode(input) {
+  return Buffer.from(input).toString('base64url');
 }
 
-function signAdminToken(username) {
-  const payload = b64urlEncode(JSON.stringify({
-    u: username,
-    exp: Date.now() + TOKEN_TTL_MS
-  }));
-  const sig = b64urlEncode(
-    crypto.createHmac('sha256', getTokenSecret()).update(payload).digest('base64')
-  );
-  return payload + '.' + sig;
+function b64urlDecode(str) {
+  return Buffer.from(str, 'base64url').toString('utf8');
 }
 
-function verifyAdmin(req) {
-  const auth = String((req.headers && req.headers.authorization) || '');
-  if (auth.indexOf('Bearer ') !== 0) return false;
-  const token = auth.slice(7).trim();
-  const dot = token.indexOf('.');
-  if (dot <= 0) return false;
-  const payload = token.slice(0, dot);
-  const sig = token.slice(dot + 1);
-  const expected = b64urlEncode(
-    crypto.createHmac('sha256', getTokenSecret()).update(payload).digest('base64')
-  );
+function createAdminToken() {
+  const now = Date.now();
+  const payload = {
+    role: 'admin',
+    iat: now,
+    exp: now + 24 * 60 * 60 * 1000
+  };
+  const body = b64urlEncode(JSON.stringify(payload));
+  const sig = crypto
+    .createHmac('sha256', getTokenSecret())
+    .update(body)
+    .digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function extractBearer(req) {
+  const auth = String(req.headers?.authorization || '').trim();
+  if (!auth) return '';
+  if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim();
+  return auth;
+}
+
+function verifyAdminToken(req) {
+  const token = extractBearer(req);
+  if (!token || !token.includes('.')) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [body, sig] = parts;
+  const expected = crypto
+    .createHmac('sha256', getTokenSecret())
+    .update(body)
+    .digest('base64url');
   if (!safeEqual(sig, expected)) return false;
   try {
-    const parsed = JSON.parse(b64urlDecode(payload));
-    return Boolean(parsed && parsed.exp && parsed.exp > Date.now());
-  } catch (e) {
+    const payload = JSON.parse(b64urlDecode(body));
+    return payload?.role === 'admin' && Number(payload?.exp) > Date.now();
+  } catch {
     return false;
   }
 }
 
-function verifyDeviceKey(req) {
-  const expected = String(process.env.DEVICE_API_KEY || '').trim();
-  if (!expected) return true;
-  const provided = String((req.headers && (req.headers['x-device-api-key'] || req.headers['X-Device-API-Key'])) || '').trim();
-  return safeEqual(provided, expected);
+function verifyDeviceAuth(req) {
+  const configuredKey = getDeviceApiKey();
+  if (!configuredKey) return true; // Optional key: open if unset
+  const headerKey = String(req.headers?.['x-device-key'] || '').trim();
+  const bearer = extractBearer(req);
+  if (headerKey && safeEqual(headerKey, configuredKey)) return true;
+  if (bearer && safeEqual(bearer, configuredKey)) return true;
+  if (verifyAdminToken(req)) return true; // Allow Admin Mirror too
+  return false;
 }
 
-function parseRoute(req) {
-  const rawUrl = req.url || '/';
-  const u = new URL(rawUrl, 'http://localhost');
-  let rawRoute = '';
-  const qRoute = req.query && req.query.route;
-  if (Array.isArray(qRoute)) {
-    rawRoute = qRoute.join('/');
-  } else if (typeof qRoute === 'string' && qRoute.length > 0) {
-    rawRoute = qRoute;
-  } else {
-    rawRoute = u.searchParams.get('route') || u.pathname.replace(/^\/api\/?/, '');
-  }
-  const clean = String(rawRoute || '').replace(/^\/+|\/+$/g, '');
-
-  const routeMap = {
-    'device-sync': 'device/sync',
-    'admin-login': 'admin/login',
-    'admin-blocks': 'admin/blocks',
-    'admin-block': 'admin/blocks',
-    'admin-status': 'admin/status',
-    'admin-buzzer': 'admin/buzzer',
-    'admin-session-action': 'admin/session-action',
-    'session-action': 'admin/session-action',
-    'booking': 'bookings',
-    'meeting': 'meetings'
-  };
-
-  let mapped = routeMap[clean] || clean;
-  if (mapped.indexOf('admin-blocks/') === 0) {
-    mapped = 'admin/blocks/' + mapped.slice('admin-blocks/'.length);
-  } else if (mapped.indexOf('admin-block/') === 0) {
-    mapped = 'admin/blocks/' + mapped.slice('admin-block/'.length);
-  }
-
-  const qId = (req.query && req.query.id) || u.searchParams.get('id') || '';
-  const idStr = Array.isArray(qId) ? String(qId[0] || '') : String(qId || '');
-  const method = String(req.method || 'GET').toUpperCase();
-  if (idStr && (method === 'PUT' || method === 'DELETE')) {
-    if (mapped === 'bookings' || mapped === 'meetings' || mapped === 'admin/blocks') {
-      mapped = mapped + '/' + encodeURIComponent(idStr);
+async function readJsonBody(req) {
+  if (req.body !== undefined && req.body !== null) {
+    if (Buffer.isBuffer(req.body)) {
+      const txt = req.body.toString('utf8').trim();
+      if (!txt) return {};
+      try { return JSON.parse(txt); } catch { return { __parseError: true }; }
     }
+    if (typeof req.body === 'string') {
+      const txt = req.body.trim();
+      if (!txt) return {};
+      try { return JSON.parse(txt); } catch { return { __parseError: true }; }
+    }
+    if (typeof req.body === 'object') return req.body;
   }
 
-  return mapped;
-}
-
-
-async function parseBody(req) {
-  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
-    return req.body;
-  }
-  if (typeof req.body === 'string') {
-    try { return JSON.parse(req.body); } catch (e) { return {}; }
-  }
-  if (Buffer.isBuffer(req.body)) {
-    try { return JSON.parse(req.body.toString('utf8')); } catch (e) { return {}; }
-  }
-  return new Promise(function (resolve) {
-    let raw = '';
-    req.on('data', function (chunk) {
-      raw += chunk;
-      if (raw.length > 262144) req.destroy();
-    });
-    req.on('end', function () {
+  return await new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) return resolve({});
-      try { resolve(JSON.parse(raw)); } catch (e) { resolve({}); }
+      try { resolve(JSON.parse(raw)); } catch { resolve({ __parseError: true }); }
     });
-    req.on('error', function () { resolve({}); });
+    req.on('error', () => resolve({ __parseError: true }));
   });
 }
 
-function findConflict(state, date, startMin, endMin, excludeId) {
-  const blocks = state.blocks || [];
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i];
-    if (b.id === excludeId) continue;
-    if (!b.recurringDaily && b.date !== date) continue;
-    const bs = dmToMin(b.start);
-    const be = dmToMin(b.end);
-    if (bs >= 0 && be > bs && startMin < be && bs < endMin) {
-      return 'Admin Block: ' + (b.title || 'Blocked') + ' (' + b.start + '–' + b.end + ')';
+function formatColomboTime(ms) {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const d = new Date(ms + TZ_OFFSET_MS);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function formatColomboDateTime(ms) {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const d = new Date(ms + TZ_OFFSET_MS);
+  const yyyy = d.getUTCFullYear();
+  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${yyyy}-${mo}-${dd} ${hh}:${mm}`;
+}
+
+function parseTimestampMs(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return val < 1e12 ? Math.round(val * 1000) : Math.round(val);
+  }
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (!s) return NaN;
+    if (/^\d+$/.test(s)) {
+      const n = Number(s);
+      return n < 1e12 ? n * 1000 : n;
+    }
+    // If string has no timezone indicator (e.g. "2026-12-18T11:30"), treat as Asia/Colombo (+05:30)
+    const hasTz = /[zZ]|[+-]\d{2}:\d{2}$/.test(s);
+    const normalized = hasTz ? s : `${s.replace(' ', 'T')}${s.length === 16 ? ':00' : ''}+05:30`;
+    const ms = Date.parse(normalized);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+  return NaN;
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function sanitizeText(val, maxLen = 48, fallback = '') {
+  const s = String(val ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+  if (!s) return fallback;
+  return s.slice(0, maxLen);
+}
+
+function makeId(prefix) {
+  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
+}
+
+/* ----------------------- Upstash Redis REST ------------------------ */
+
+async function redisCmd(commandArray) {
+  const { url, token } = getRedisConfig();
+  if (!url || !token) {
+    const err = new Error('Upstash Redis is not configured. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN in Vercel.');
+    err.code = 'REDIS_NOT_CONFIGURED';
+    err.status = 503;
+    throw err;
+  }
+
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(commandArray),
+      signal: AbortSignal.timeout(6000)
+    });
+  } catch (e) {
+    const err = new Error(`Redis connection failed: ${e.message || 'timeout'}`);
+    err.code = 'REDIS_UNREACHABLE';
+    err.status = 502;
+    throw err;
+  }
+
+  const text = await resp.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    const err = new Error(`Redis returned invalid JSON (HTTP ${resp.status})`);
+    err.code = 'REDIS_BAD_RESPONSE';
+    err.status = 502;
+    throw err;
+  }
+
+  if (!resp.ok || data?.error) {
+    const err = new Error(data?.error || `Redis error (HTTP ${resp.status})`);
+    err.code = 'REDIS_ERROR';
+    err.status = 502;
+    throw err;
+  }
+
+  return data.result;
+}
+
+function defaultDb() {
+  return {
+    version: 4,
+    settings: {
+      deskName: 'DeskMate PRO',
+      timezone: TZ_NAME,
+      timezoneOffsetMin: TZ_OFFSET_MIN,
+      checkInGraceMin: 15,   // 0 = keep asking B1 for the full booking duration
+      defaultWalkUpMin: 30,
+      defaultTempOutMin: 15,
+      defaultMeetingMin: 30,
+      extendStepMin: 15,
+      buzzerEnabled: true
+    },
+    bookings: [],
+    blackouts: [],
+    pendingBuzzer: null,
+    logs: [],
+    device: {
+      lastSeenAt: null,
+      rssi: null,
+      fw: null
+    }
+  };
+}
+
+function normalizeDb(raw) {
+  const base = defaultDb();
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    version: 4,
+    settings: {
+      ...base.settings,
+      ...(raw.settings && typeof raw.settings === 'object' ? raw.settings : {})
+    },
+    bookings: Array.isArray(raw.bookings) ? raw.bookings : [],
+    blackouts: Array.isArray(raw.blackouts) ? raw.blackouts : [],
+    pendingBuzzer: raw.pendingBuzzer && typeof raw.pendingBuzzer === 'object' ? raw.pendingBuzzer : null,
+    logs: Array.isArray(raw.logs) ? raw.logs : [],
+    device: {
+      ...base.device,
+      ...(raw.device && typeof raw.device === 'object' ? raw.device : {})
+    }
+  };
+}
+
+async function loadDb() {
+  const result = await redisCmd(['GET', DB_KEY]);
+  if (result == null) return defaultDb();
+  if (typeof result === 'object') return normalizeDb(result);
+  try {
+    return normalizeDb(JSON.parse(String(result)));
+  } catch {
+    return defaultDb();
+  }
+}
+
+async function saveDb(db) {
+  if (db.logs.length > MAX_LOGS) {
+    db.logs = db.logs.slice(-MAX_LOGS);
+  }
+  await redisCmd(['SET', DB_KEY, JSON.stringify(db)]);
+}
+
+function addLog(db, now, actor, event, detail = '') {
+  db.logs.push({
+    ts: now,
+    timeLabel: formatColomboDateTime(now),
+    actor,
+    event,
+    detail: sanitizeText(detail, 120)
+  });
+  if (db.logs.length > MAX_LOGS) {
+    db.logs = db.logs.slice(-MAX_LOGS);
+  }
+}
+
+/* ------------------ Authoritative State Machine -------------------- */
+
+function isClosedBooking(b) {
+  return b.status === 'COMPLETED' || b.status === 'CANCELLED' || b.status === 'NO_SHOW';
+}
+
+function clearTempOutFields(b) {
+  b.tempOut = false;
+  b.tempOutStartedAt = null;
+  b.tempOutReason = '';
+  b.returnAt = null;
+}
+
+function reconcileDb(db, now) {
+  let dirty = false;
+  const graceMin = clampInt(db.settings?.checkInGraceMin, 0, 120, 15);
+
+  for (const b of db.bookings) {
+    if (isClosedBooking(b)) {
+      if (b.tempOut || b.returnAt || b.tempOutReason) {
+        clearTempOutFields(b);
+        dirty = true;
+      }
+      continue;
+    }
+
+    // 1. Booking or meeting duration completed -> wipe ALL tempOut/returnAt fields and complete
+    if (now >= b.endAt) {
+      b.status = 'COMPLETED';
+      b.completedAt = b.completedAt || b.endAt;
+      clearTempOutFields(b);
+      b.updatedAt = now;
+      addLog(
+        db,
+        now,
+        'SYSTEM',
+        b.type === 'MEETING' ? 'MEETING_COMPLETED' : 'BOOKING_COMPLETED',
+        `${b.name || 'User'} (${formatColomboTime(b.startAt)}-${formatColomboTime(b.endAt)}) -> FREE`
+      );
+      dirty = true;
+      continue;
+    }
+
+    // 2. Active booking has not started yet
+    if (now < b.startAt) {
+      if (b.status !== 'SCHEDULED') {
+        b.status = 'SCHEDULED';
+        dirty = true;
+      }
+      continue;
+    }
+
+    // 3. Inside active window (startAt <= now < endAt)
+    if (b.type === 'MEETING') {
+      // Meeting shows RETURN AT meeting.endAt until endAt completes
+      if (b.status !== 'MEETING' || b.returnAt !== b.endAt || !b.tempOut) {
+        b.status = 'MEETING';
+        b.checkedIn = true;
+        b.tempOut = true;
+        b.tempOutReason = 'MEETING';
+        b.returnAt = b.endAt;
+        b.updatedAt = now;
+        dirty = true;
+      }
+      continue;
+    }
+
+    // 4. DESK booking inside active window
+    if (!b.checkedIn) {
+      if (graceMin > 0 && now >= b.startAt + graceMin * 60000) {
+        b.status = 'NO_SHOW';
+        b.completedAt = now;
+        clearTempOutFields(b);
+        b.updatedAt = now;
+        addLog(
+          db,
+          now,
+          'SYSTEM',
+          'NO_SHOW_RELEASED',
+          `${b.name || 'User'} did not press B1 within ${graceMin}m -> FREE`
+        );
+        dirty = true;
+        continue;
+      }
+      if (b.status !== 'AWAITING_CHECKIN' || b.tempOut || b.returnAt) {
+        b.status = 'AWAITING_CHECKIN';
+        clearTempOutFields(b);
+        b.updatedAt = now;
+        addLog(
+          db,
+          now,
+          'SYSTEM',
+          'AWAITING_CHECKIN',
+          `${b.name || 'User'} reached start time (${formatColomboTime(b.startAt)}) - press B1`
+        );
+        dirty = true;
+      }
+      continue;
+    }
+
+    // 5. Checked-in DESK booking: check if TEMP_OUT / sub-meeting return time elapsed
+    if (b.tempOut) {
+      const effectiveReturn = b.returnAt ? Math.min(b.returnAt, b.endAt) : b.endAt;
+      if (now >= effectiveReturn) {
+        const reason = b.tempOutReason || 'TEMP_OUT';
+        clearTempOutFields(b);
+        b.status = 'OCCUPIED';
+        b.updatedAt = now;
+        addLog(db, now, 'SYSTEM', 'TEMP_OUT_ENDED', `${reason} ended -> OCCUPIED`);
+        dirty = true;
+      } else {
+        if (b.returnAt !== effectiveReturn) {
+          b.returnAt = effectiveReturn;
+          dirty = true;
+        }
+        if (b.status !== 'TEMP_OUT') {
+          b.status = 'TEMP_OUT';
+          dirty = true;
+        }
+      }
+    } else if (b.status !== 'OCCUPIED') {
+      b.status = 'OCCUPIED';
+      dirty = true;
     }
   }
-  const meetings = dmNormalizeMeetings(state.meetings);
-  for (let i = 0; i < meetings.length; i++) {
-    const m = meetings[i];
-    if (m.id === excludeId || m.date !== date) continue;
-    if (startMin < m.endMin && m.startMin < endMin) {
-      return 'Meeting: ' + (m.title || 'Meeting') + ' (' + m.time + '–' + m.end + ')';
-    }
+
+  // Expire stale buzzer commands
+  if (db.pendingBuzzer && now - Number(db.pendingBuzzer.triggeredAt || 0) > BUZZER_TTL_MS) {
+    db.pendingBuzzer = null;
+    dirty = true;
   }
-  const bookings = state.bookings || [];
-  for (let i = 0; i < bookings.length; i++) {
-    const bk = bookings[i];
-    if (bk.id === excludeId || bk.date !== date) continue;
-    const bs = dmToMin(bk.start);
-    const be = dmToMin(bk.end);
-    if (bs >= 0 && be > bs && startMin < be && bs < endMin) {
-      return 'Booking: ' + (bk.person || 'Guest') + ' — ' + (bk.title || 'Slot') + ' (' + bk.start + '–' + bk.end + ')';
-    }
+
+  // Trim old closed bookings beyond latest 150 to keep Redis lean
+  const activeOrFuture = db.bookings.filter((b) => !isClosedBooking(b));
+  const closed = db.bookings.filter((b) => isClosedBooking(b)).sort((a, b) => b.endAt - a.endAt);
+  if (closed.length > 150) {
+    db.bookings = [...activeOrFuture, ...closed.slice(0, 150)];
+    dirty = true;
+  }
+
+  return dirty;
+}
+
+function buildSnapshot(db, now) {
+  const activeBlackout = db.blackouts.find((bl) => now >= bl.startAt && now < bl.endAt) || null;
+  const activeBooking = db.bookings
+    .filter((b) => !isClosedBooking(b) && now >= b.startAt && now < b.endAt)
+    .sort((a, b) => a.startAt - b.startAt)[0] || null;
+
+  const upcomingBookings = db.bookings
+    .filter((b) => !isClosedBooking(b) && b.startAt > now)
+    .sort((a, b) => a.startAt - b.startAt);
+  const nextBooking = upcomingBookings[0] || null;
+
+  const base = {
+    serverNow: now,
+    serverEpoch: Math.floor(now / 1000),
+    serverTimeLabel: formatColomboTime(now),
+    serverDateTimeLabel: formatColomboDateTime(now),
+    timezone: TZ_NAME,
+    deskName: db.settings.deskName,
+    status: 'FREE',
+    headline: 'FREE',
+    bookingId: null,
+    bookingType: null,
+    name: '',
+    purpose: '',
+    startAt: null,
+    endAt: null,
+    startEpoch: 0,
+    endEpoch: 0,
+    startLabel: '',
+    endLabel: '',
+    checkedIn: false,
+    awaitingCheckIn: false,
+    promptB1: false,
+    promptText: '',
+    tempOut: false,
+    tempOutReason: '',
+    returnAt: null,
+    returnEpoch: 0,
+    returnLabel: '',
+    meetingActive: false,
+    remainingMin: 0,
+    blackoutTitle: '',
+    nextBooking: nextBooking
+      ? {
+          id: nextBooking.id,
+          type: nextBooking.type,
+          name: nextBooking.name || 'Reserved',
+          purpose: nextBooking.purpose || '',
+          startAt: nextBooking.startAt,
+          endAt: nextBooking.endAt,
+          startEpoch: Math.floor(nextBooking.startAt / 1000),
+          endEpoch: Math.floor(nextBooking.endAt / 1000),
+          startLabel: formatColomboTime(nextBooking.startAt),
+          endLabel: formatColomboTime(nextBooking.endAt)
+        }
+      : null,
+    buzzer: db.pendingBuzzer
+      ? { id: db.pendingBuzzer.id, pattern: db.pendingBuzzer.pattern }
+      : null,
+    deviceOnline: Boolean(db.device?.lastSeenAt && now - db.device.lastSeenAt < 35000),
+    deviceLastSeenAt: db.device?.lastSeenAt || null,
+    settings: db.settings
+  };
+
+  if (activeBlackout) {
+    return {
+      ...base,
+      status: 'BLOCKED',
+      headline: 'UNAVAILABLE',
+      blackoutTitle: activeBlackout.title || 'Blocked',
+      startAt: activeBlackout.startAt,
+      endAt: activeBlackout.endAt,
+      startEpoch: Math.floor(activeBlackout.startAt / 1000),
+      endEpoch: Math.floor(activeBlackout.endAt / 1000),
+      startLabel: formatColomboTime(activeBlackout.startAt),
+      endLabel: formatColomboTime(activeBlackout.endAt),
+      remainingMin: Math.max(0, Math.ceil((activeBlackout.endAt - now) / 60000))
+    };
+  }
+
+  // Strictly FREE: NO returnAt, NO meeting text, NO stale fields
+  if (!activeBooking) {
+    return base;
+  }
+
+  const remainingMin = Math.max(0, Math.ceil((activeBooking.endAt - now) / 60000));
+
+  if (activeBooking.type === 'MEETING' || activeBooking.status === 'MEETING') {
+    return {
+      ...base,
+      status: 'MEETING',
+      headline: 'MEETING',
+      bookingId: activeBooking.id,
+      bookingType: 'MEETING',
+      name: activeBooking.name || 'Meeting',
+      purpose: activeBooking.purpose || 'Meeting',
+      startAt: activeBooking.startAt,
+      endAt: activeBooking.endAt,
+      startEpoch: Math.floor(activeBooking.startAt / 1000),
+      endEpoch: Math.floor(activeBooking.endAt / 1000),
+      startLabel: formatColomboTime(activeBooking.startAt),
+      endLabel: formatColomboTime(activeBooking.endAt),
+      checkedIn: true,
+      tempOut: true,
+      tempOutReason: 'MEETING',
+      returnAt: activeBooking.endAt,
+      returnEpoch: Math.floor(activeBooking.endAt / 1000),
+      returnLabel: formatColomboTime(activeBooking.endAt),
+      meetingActive: true,
+      remainingMin
+    };
+  }
+
+  if (activeBooking.status === 'AWAITING_CHECKIN') {
+    return {
+      ...base,
+      status: 'AWAITING_CHECKIN',
+      headline: 'ARRIVED?',
+      bookingId: activeBooking.id,
+      bookingType: 'DESK',
+      name: activeBooking.name || 'Reserved',
+      purpose: activeBooking.purpose || '',
+      startAt: activeBooking.startAt,
+      endAt: activeBooking.endAt,
+      startEpoch: Math.floor(activeBooking.startAt / 1000),
+      endEpoch: Math.floor(activeBooking.endAt / 1000),
+      startLabel: formatColomboTime(activeBooking.startAt),
+      endLabel: formatColomboTime(activeBooking.endAt),
+      checkedIn: false,
+      awaitingCheckIn: true,
+      promptB1: true,
+      promptText: 'PRESS B1 CONFIRM',
+      remainingMin
+    };
+  }
+
+  if (activeBooking.status === 'TEMP_OUT' && activeBooking.returnAt && now < activeBooking.returnAt) {
+    const returnMin = Math.max(0, Math.ceil((activeBooking.returnAt - now) / 60000));
+    return {
+      ...base,
+      status: 'TEMP_OUT',
+      headline: 'TEMP OUT',
+      bookingId: activeBooking.id,
+      bookingType: 'DESK',
+      name: activeBooking.name || 'User',
+      purpose: activeBooking.purpose || '',
+      startAt: activeBooking.startAt,
+      endAt: activeBooking.endAt,
+      startEpoch: Math.floor(activeBooking.startAt / 1000),
+      endEpoch: Math.floor(activeBooking.endAt / 1000),
+      startLabel: formatColomboTime(activeBooking.startAt),
+      endLabel: formatColomboTime(activeBooking.endAt),
+      checkedIn: true,
+      tempOut: true,
+      tempOutReason: activeBooking.tempOutReason || 'AWAY',
+      returnAt: activeBooking.returnAt,
+      returnEpoch: Math.floor(activeBooking.returnAt / 1000),
+      returnLabel: formatColomboTime(activeBooking.returnAt),
+      meetingActive: activeBooking.tempOutReason === 'MEETING',
+      remainingMin: returnMin
+    };
+  }
+
+  return {
+    ...base,
+    status: 'OCCUPIED',
+    headline: 'OCCUPIED',
+    bookingId: activeBooking.id,
+    bookingType: 'DESK',
+    name: activeBooking.name || 'User',
+    purpose: activeBooking.purpose || '',
+    startAt: activeBooking.startAt,
+    endAt: activeBooking.endAt,
+    startEpoch: Math.floor(activeBooking.startAt / 1000),
+    endEpoch: Math.floor(activeBooking.endAt / 1000),
+    startLabel: formatColomboTime(activeBooking.startAt),
+    endLabel: formatColomboTime(activeBooking.endAt),
+    checkedIn: true,
+    remainingMin
+  };
+}
+
+function findConflict(db, startAt, endAt, excludeId = null) {
+  const bConflict = db.bookings.find(
+    (b) => !isClosedBooking(b) && b.id !== excludeId && startAt < b.endAt && endAt > b.startAt
+  );
+  if (bConflict) {
+    return `Overlaps existing ${bConflict.type} (${formatColomboTime(bConflict.startAt)}-${formatColomboTime(bConflict.endAt)})`;
+  }
+  const blConflict = db.blackouts.find((bl) => startAt < bl.endAt && endAt > bl.startAt);
+  if (blConflict) {
+    return `Overlaps blackout "${blConflict.title}" (${formatColomboTime(blConflict.startAt)}-${formatColomboTime(blConflict.endAt)})`;
   }
   return null;
 }
 
-function buildLivePayload(state, ctx) {
-  const ds = dmEnsureSession(state);
-  const now = ctx.now;
-  const active = ctx.active;
-  const next = ctx.next;
+function getActiveBooking(db, now) {
+  return (
+    db.bookings
+      .filter((b) => !isClosedBooking(b) && now >= b.startAt && now < b.endAt)
+      .sort((a, b) => a.startAt - b.startAt)[0] || null
+  );
+}
 
-  const sessionMatchesActive =
-    active.kind !== 'none' &&
-    ((ds.activeId && active.id && ds.activeId === active.id) ||
-      (!active.id && ds.activeKind === active.kind));
-  const sessionMatchesPreStart =
-    active.kind === 'none' &&
-    next &&
-    next.kind === 'booking' &&
-    next.startEp > now.epochSec &&
-    (next.startEp - now.epochSec) <= CHECKIN_EARLY_SEC &&
-    ((ds.activeId && next.id && ds.activeId === next.id) ||
-      (!next.id && ds.activeKind === 'booking'));
-  const sessionMatches = Boolean(sessionMatchesActive || sessionMatchesPreStart);
+/* ------------------ Unified Action Execution ----------------------- */
 
-  const arrived = sessionMatches ? Boolean(ds.arrived) : false;
-  const tempOut = sessionMatches ? Boolean(ds.tempOut) : false;
-
-  let effectiveStatus = String(state.deskStatus || 'FREE').toUpperCase();
-  if (active.kind === 'block') effectiveStatus = 'BLOCKED';
-  else if (tempOut && (active.kind === 'meeting' || active.kind === 'booking')) effectiveStatus = 'AWAY';
-  else if (active.kind === 'meeting') effectiveStatus = 'MEETING';
-  else if (active.kind === 'booking') effectiveStatus = 'OCCUPIED';
-
-  let line1 = effectiveStatus;
-  let line2 = state.statusNote || 'Available now';
-  let line3 = next ? ('NEXT ' + next.start + ' ' + next.title) : 'NO MORE EVENTS';
-
-  if (active.kind === 'block') {
-    line1 = 'BLOCKED';
-    line2 = active.title || 'Admin lock';
-  } else if (tempOut && (active.kind === 'meeting' || active.kind === 'booking')) {
-    line1 = 'TEMP OUT';
-    line2 = 'Press B1 to return';
-  } else if (active.kind === 'meeting') {
-    line1 = 'IN MEETING';
-    line2 = active.title || 'Meeting';
-  } else if (active.kind === 'booking') {
-    line1 = arrived ? 'IN DESK' : 'ARRIVE? B1';
-    line2 = active.title || 'Booked slot';
-  } else if (effectiveStatus === 'FREE') {
-    line1 = 'DESK FREE';
-    line2 = 'Available now';
-  }
-
-  return {
-    effectiveStatus: effectiveStatus,
-    arrived: arrived,
-    arrivalEpoch: arrived ? dmSafeEpochFromIso(ds.arrivalAt) : 0,
-    tempOut: tempOut,
-    tempOutEpoch: tempOut ? dmSafeEpochFromIso(ds.tempOutAt) : 0,
-    line1: String(line1).slice(0, 20),
-    line2: String(line2).slice(0, 20),
-    line3: String(line3).slice(0, 20)
+function normalizeAction(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  const map = {
+    '': 'SYNC',
+    SYNC: 'SYNC',
+    PING: 'SYNC',
+    HEARTBEAT: 'SYNC',
+    B1: 'B1',
+    BTN1: 'B1',
+    BUTTON1: 'B1',
+    PRIMARY: 'B1',
+    B2: 'B2',
+    BTN2: 'B2',
+    BUTTON2: 'B2',
+    SECONDARY: 'B2',
+    B2_LONG: 'FREE',
+    CHECK_IN: 'CHECK_IN',
+    CHECKIN: 'CHECK_IN',
+    ARRIVE: 'CHECK_IN',
+    ARRIVAL: 'CHECK_IN',
+    CONFIRM: 'CHECK_IN',
+    CONFIRM_ARRIVAL: 'CHECK_IN',
+    RETURN: 'RETURN',
+    BACK: 'RETURN',
+    RESUME: 'RETURN',
+    TEMP_OUT: 'TEMP_OUT',
+    TEMPOUT: 'TEMP_OUT',
+    STEP_OUT: 'TEMP_OUT',
+    STEPOUT: 'TEMP_OUT',
+    AWAY: 'TEMP_OUT',
+    BREAK: 'TEMP_OUT',
+    MEETING: 'MEETING',
+    START_MEETING: 'MEETING',
+    END_MEETING: 'END_MEETING',
+    WALK_UP: 'WALK_UP',
+    WALKUP: 'WALK_UP',
+    QUICK_BOOK: 'WALK_UP',
+    EXTEND: 'EXTEND',
+    EXTEND_15: 'EXTEND',
+    FREE: 'FREE',
+    RELEASE: 'FREE',
+    CLEAR: 'FREE',
+    CANCEL: 'FREE',
+    CHECK_OUT: 'FREE',
+    CHECKOUT: 'FREE',
+    END: 'FREE',
+    BUZZ: 'BUZZ',
+    BUZZER: 'BUZZ',
+    TEST_BUZZER: 'BUZZ'
   };
+  return map[s] || s;
 }
 
-// ---------------- Upstash Redis REST Client ----------------
+function executeAction(db, now, actor, rawAction, body = {}) {
+  let action = normalizeAction(rawAction);
+  let active = getActiveBooking(db, now);
+  const blocked = db.blackouts.find((bl) => now >= bl.startAt && now < bl.endAt);
 
-function getRedisConfig() {
-  function cleanUrl(v) {
-    return String(v || '').trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
-  }
-  function cleanToken(v) {
-    return String(v || '').trim().replace(/^["']|["']$/g, '');
-  }
-
-  const upstashUrl = cleanUrl(process.env.UPSTASH_REDIS_REST_URL);
-  const upstashToken = cleanToken(process.env.UPSTASH_REDIS_REST_TOKEN);
-  if (upstashUrl && upstashToken) {
-    return { url: upstashUrl, token: upstashToken, ok: true };
+  if (action === 'SYNC') {
+    return { ok: true, message: 'Synced' };
   }
 
-  const kvUrl = cleanUrl(process.env.KV_REST_API_URL);
-  const kvToken = cleanToken(process.env.KV_REST_API_TOKEN);
-  if (kvUrl && kvToken) {
-    return { url: kvUrl, token: kvToken, ok: true };
+  if (action === 'BUZZ') {
+    const pattern = sanitizeText(body.pattern || 'ALERT', 20, 'ALERT').toUpperCase();
+    db.pendingBuzzer = { id: makeId('bz'), pattern, triggeredAt: now };
+    addLog(db, now, actor, 'BUZZER_QUEUED', pattern);
+    return { ok: true, message: `Buzzer queued (${pattern})` };
   }
 
-  // Fallback for custom-prefixed Vercel integration keys (e.g. MYDB_KV_REST_API_URL)
-  const keys = Object.keys(process.env || {});
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (k.endsWith('_UPSTASH_REDIS_REST_URL') || k.endsWith('_KV_REST_API_URL')) {
-      const tokenKey = k.replace(/_URL$/, '_TOKEN');
-      const u = cleanUrl(process.env[k]);
-      const t = cleanToken(process.env[tokenKey]);
-      if (u && t && /^https?:\/\//i.test(u)) {
-        return { url: u, token: t, ok: true };
+  // Context-aware physical button mapping (matches OLED labels!)
+  if (action === 'B1') {
+    if (!active) action = 'WALK_UP';
+    else if (active.type === 'MEETING') action = 'END_MEETING';
+    else if (!active.checkedIn) action = 'CHECK_IN';
+    else if (active.tempOut) action = 'RETURN';
+    else action = 'EXTEND';
+  } else if (action === 'B2') {
+    if (!active) action = 'MEETING';
+    else if (active.type === 'MEETING') action = 'END_MEETING';
+    else if (!active.checkedIn) action = 'FREE';
+    else if (active.tempOut) action = 'FREE';
+    else action = 'TEMP_OUT';
+  }
+
+  if (action === 'WALK_UP') {
+    if (blocked && actor !== 'ADMIN') {
+      return { ok: false, status: 409, code: 'DESK_BLOCKED', error: `Desk blocked: ${blocked.title}` };
+    }
+    if (active) {
+      return { ok: false, status: 409, code: 'ALREADY_ACTIVE', error: 'Desk already has an active session.' };
+    }
+    const mins = clampInt(body.minutes, 5, 480, db.settings.defaultWalkUpMin || 30);
+    const nextBk = db.bookings
+      .filter((b) => !isClosedBooking(b) && b.startAt > now)
+      .sort((a, b) => a.startAt - b.startAt)[0];
+    let endAt = now + mins * 60000;
+    if (nextBk && endAt > nextBk.startAt) {
+      if (nextBk.startAt - now < 5 * 60000) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'UPCOMING_CONFLICT',
+          error: `Next booking starts at ${formatColomboTime(nextBk.startAt)}`
+        };
       }
+      endAt = nextBk.startAt;
     }
+    const nb = {
+      id: makeId('bk'),
+      type: 'DESK',
+      name: sanitizeText(body.name, 32, actor === 'ESP32' ? 'Walk-Up' : 'Admin Walk-Up'),
+      purpose: sanitizeText(body.purpose, 48, 'Walk-Up Session'),
+      startAt: now,
+      endAt,
+      status: 'OCCUPIED',
+      checkedIn: true,
+      checkedInAt: now,
+      tempOut: false,
+      tempOutStartedAt: null,
+      tempOutReason: '',
+      returnAt: null,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null
+    };
+    db.bookings.push(nb);
+    addLog(db, now, actor, 'WALK_UP_START', `${nb.name} until ${formatColomboTime(nb.endAt)}`);
+    return { ok: true, message: `Walk-up started until ${formatColomboTime(nb.endAt)}` };
   }
 
-  return { url: '', token: '', ok: false };
-}
-
-
-async function redisExec(commandArray) {
-  const cfg = getRedisConfig();
-  if (!cfg.ok) {
-    const err = new Error('Missing UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN in Vercel Environment Variables.');
-    err.code = 'REDIS_CONFIG_MISSING';
-    throw err;
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(function () { controller.abort(); }, 7000);
-  try {
-    const resp = await fetch(cfg.url, {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + cfg.token,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(commandArray),
-      signal: controller.signal
-    });
-    const data = await resp.json().catch(function () { return null; });
-    if (!resp.ok || !data || data.error) {
-      throw new Error((data && data.error) ? String(data.error) : ('Upstash HTTP ' + resp.status));
+  if (action === 'CHECK_IN') {
+    if (!active) {
+      // Allow CHECK_IN when FREE to start a quick walk-up smoothly
+      return executeAction(db, now, actor, 'WALK_UP', {
+        ...body,
+        minutes: body.minutes || db.settings.defaultWalkUpMin || 30
+      });
     }
-    return data.result;
-  } finally {
-    clearTimeout(timer);
+    if (active.type === 'MEETING') {
+      // Checking in during a standalone meeting ends the meeting cleanly
+      active.status = 'COMPLETED';
+      active.completedAt = now;
+      clearTempOutFields(active);
+      active.updatedAt = now;
+      addLog(db, now, actor, 'MEETING_ENDED', 'Ended via Check In -> FREE');
+      return { ok: true, message: 'Meeting ended — desk is FREE' };
+    }
+    if (!active.checkedIn) {
+      active.checkedIn = true;
+      active.checkedInAt = now;
+      clearTempOutFields(active);
+      active.status = 'OCCUPIED';
+      active.updatedAt = now;
+      db.pendingBuzzer = { id: makeId('bz'), pattern: 'CONFIRM', triggeredAt: now };
+      addLog(db, now, actor, 'ARRIVAL_CONFIRMED', `${active.name} checked in via ${actor}`);
+      return { ok: true, message: `Arrival confirmed for ${active.name}` };
+    }
+    if (active.tempOut) {
+      clearTempOutFields(active);
+      active.status = 'OCCUPIED';
+      active.updatedAt = now;
+      db.pendingBuzzer = { id: makeId('bz'), pattern: 'CONFIRM', triggeredAt: now };
+      addLog(db, now, actor, 'RETURNED', `${active.name} returned from TEMP OUT`);
+      return { ok: true, message: 'Returned — desk is OCCUPIED' };
+    }
+    return { ok: true, message: 'Already checked in' };
   }
-}
 
-async function loadState() {
-  const raw = await redisExec(['GET', STATE_KEY]);
-  if (raw === null || raw === undefined) return dmDefaultState();
-  if (typeof raw === 'string') {
-    return dmNormalizeState(JSON.parse(raw));
+  if (action === 'RETURN') {
+    if (!active) {
+      return { ok: true, message: 'Desk is already FREE' };
+    }
+    if (active.type === 'MEETING') {
+      active.status = 'COMPLETED';
+      active.completedAt = now;
+      clearTempOutFields(active);
+      active.updatedAt = now;
+      addLog(db, now, actor, 'MEETING_ENDED', 'Returned -> FREE');
+      return { ok: true, message: 'Meeting ended — desk is FREE' };
+    }
+    clearTempOutFields(active);
+    active.checkedIn = true;
+    active.checkedInAt = active.checkedInAt || now;
+    active.status = 'OCCUPIED';
+    active.updatedAt = now;
+    addLog(db, now, actor, 'RETURNED', `${active.name} back at desk`);
+    return { ok: true, message: 'Returned — desk is OCCUPIED' };
   }
-  return dmNormalizeState(raw);
+
+  if (action === 'TEMP_OUT') {
+    const mins = clampInt(body.minutes, 1, 240, db.settings.defaultTempOutMin || 15);
+    if (!active) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'NO_ACTIVE_BOOKING',
+        error: 'No active session. Click Walk-Up 30m (or B1) first to test TEMP OUT.'
+      };
+    }
+    if (active.type === 'MEETING') {
+      return { ok: true, message: `Already in meeting until ${formatColomboTime(active.endAt)}` };
+    }
+    if (!active.checkedIn) {
+      active.checkedIn = true;
+      active.checkedInAt = now;
+    }
+    const returnAt = Math.min(now + mins * 60000, active.endAt);
+    active.tempOut = true;
+    active.tempOutStartedAt = now;
+    active.tempOutReason = sanitizeText(body.reason, 20, 'BREAK').toUpperCase();
+    active.returnAt = returnAt;
+    active.status = 'TEMP_OUT';
+    active.updatedAt = now;
+    addLog(
+      db,
+      now,
+      actor,
+      'TEMP_OUT_START',
+      `${active.tempOutReason} - return at ${formatColomboTime(returnAt)}`
+    );
+    return { ok: true, message: `TEMP OUT until ${formatColomboTime(returnAt)}` };
+  }
+
+  if (action === 'MEETING') {
+    const mins = clampInt(body.minutes, 1, 480, db.settings.defaultMeetingMin || 30);
+    if (!active) {
+      if (blocked && actor !== 'ADMIN') {
+        return { ok: false, status: 409, code: 'DESK_BLOCKED', error: `Desk blocked: ${blocked.title}` };
+      }
+      const nextBk = db.bookings
+        .filter((b) => !isClosedBooking(b) && b.startAt > now)
+        .sort((a, b) => a.startAt - b.startAt)[0];
+      let endAt = now + mins * 60000;
+      if (nextBk && endAt > nextBk.startAt) {
+        if (nextBk.startAt - now < 60000) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'UPCOMING_CONFLICT',
+            error: `Next booking starts at ${formatColomboTime(nextBk.startAt)}`
+          };
+        }
+        endAt = nextBk.startAt;
+      }
+      const mtg = {
+        id: makeId('mt'),
+        type: 'MEETING',
+        name: sanitizeText(body.name, 32, 'Meeting'),
+        purpose: sanitizeText(body.purpose, 48, 'Meeting'),
+        startAt: now,
+        endAt,
+        status: 'MEETING',
+        checkedIn: true,
+        checkedInAt: now,
+        tempOut: true,
+        tempOutStartedAt: now,
+        tempOutReason: 'MEETING',
+        returnAt: endAt,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null
+      };
+      db.bookings.push(mtg);
+      db.pendingBuzzer = { id: makeId('bz'), pattern: 'MEETING', triggeredAt: now };
+      addLog(db, now, actor, 'MEETING_STARTED', `${mtg.name} until ${formatColomboTime(endAt)}`);
+      return { ok: true, message: `Meeting started until ${formatColomboTime(endAt)}` };
+    }
+    if (active.type === 'MEETING') {
+      return { ok: true, message: `Meeting active until ${formatColomboTime(active.endAt)}` };
+    }
+    // Ongoing DESK booking -> sub-meeting step-out capped at booking.endAt
+    active.checkedIn = true;
+    active.checkedInAt = active.checkedInAt || now;
+    const returnAt = Math.min(now + mins * 60000, active.endAt);
+    active.tempOut = true;
+    active.tempOutStartedAt = now;
+    active.tempOutReason = 'MEETING';
+    active.returnAt = returnAt;
+    active.status = 'TEMP_OUT';
+    active.updatedAt = now;
+    db.pendingBuzzer = { id: makeId('bz'), pattern: 'MEETING', triggeredAt: now };
+    addLog(db, now, actor, 'MEETING_STEP_OUT', `Return at ${formatColomboTime(returnAt)}`);
+    return { ok: true, message: `In meeting — return at ${formatColomboTime(returnAt)}` };
+  }
+
+  if (action === 'END_MEETING') {
+    if (!active) return { ok: true, message: 'Desk is already FREE' };
+    if (active.type === 'MEETING') {
+      active.status = 'COMPLETED';
+      active.completedAt = now;
+      clearTempOutFields(active);
+      active.updatedAt = now;
+      addLog(db, now, actor, 'MEETING_ENDED', `${active.name} ended -> FREE`);
+      return { ok: true, message: 'Meeting completed — desk is FREE' };
+    }
+    clearTempOutFields(active);
+    active.status = active.checkedIn ? 'OCCUPIED' : 'AWAITING_CHECKIN';
+    active.updatedAt = now;
+    addLog(db, now, actor, 'MEETING_STEP_OUT_ENDED', 'Cleared RETURN AT -> back to desk');
+    return { ok: true, message: 'Meeting cleared — back to OCCUPIED' };
+  }
+
+  if (action === 'EXTEND') {
+    if (!active) {
+      return { ok: false, status: 409, code: 'NO_ACTIVE_BOOKING', error: 'No active booking to extend.' };
+    }
+    const mins = clampInt(body.minutes, 5, 180, db.settings.extendStepMin || 15);
+    const newEnd = active.endAt + mins * 60000;
+    const conflict = findConflict(db, active.startAt, newEnd, active.id);
+    if (conflict) {
+      return { ok: false, status: 409, code: 'EXTEND_CONFLICT', error: conflict };
+    }
+    active.endAt = newEnd;
+    if (active.type === 'MEETING') active.returnAt = newEnd;
+    active.updatedAt = now;
+    addLog(db, now, actor, 'EXTENDED', `+${mins}m -> until ${formatColomboTime(newEnd)}`);
+    return { ok: true, message: `Extended until ${formatColomboTime(newEnd)}` };
+  }
+
+  if (action === 'FREE') {
+    if (!active) return { ok: true, message: 'Desk is already FREE' };
+    const wasMeeting = active.type === 'MEETING';
+    active.status = 'COMPLETED';
+    active.completedAt = now;
+    clearTempOutFields(active);
+    active.updatedAt = now;
+    addLog(db, now, actor, wasMeeting ? 'MEETING_FREED' : 'DESK_FREED', `${active.name} released -> FREE`);
+    return { ok: true, message: 'Desk cleared — FREE' };
+  }
+
+  return { ok: false, status: 400, code: 'UNKNOWN_ACTION', error: `Unknown action: ${rawAction}` };
 }
 
-async function saveState(state) {
-  await redisExec(['SET', STATE_KEY, JSON.stringify(state)]);
+/* ------------------------- HTTP Router ----------------------------- */
+
+function resolveRoute(req) {
+  const host = req.headers?.host || 'localhost';
+  const parsed = new URL(req.url || '/api/desk', `http://${host}`);
+  const qRoute = parsed.searchParams.get('route') || req.query?.route;
+  let route = '';
+  if (qRoute) {
+    route = String(qRoute).replace(/^\/+|\/+$/g, '');
+  } else {
+    route = parsed.pathname.replace(/^\/api\/?/, '').replace(/^\/+|\/+$/g, '');
+  }
+  return { route, query: parsed.searchParams };
 }
 
-function sendJson(res, status, payload) {
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(JSON.stringify(payload));
-}
-
-// ---------------- Main Vercel Serverless Handler ----------------
-
-module.exports = async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Device-API-Key');
-
+export default async function handler(req, res) {
+  setCors(res);
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
     return res.end();
   }
 
   try {
-    const route = parseRoute(req);
-    const method = String(req.method || 'GET').toUpperCase();
+    const { route, query } = resolveRoute(req);
+    const now = Date.now();
 
-    // GET /api/health
-    if (method === 'GET' && route === 'health') {
+    /* --- GET /api/health --- */
+    if (route === 'health') {
       const redisCfg = getRedisConfig();
-      const now = dmGetColomboNow();
-      let redisConnected = false;
-      let redisError = '';
-      let state = dmDefaultState();
-
-      if (redisCfg.ok) {
+      let redisOk = false;
+      let redisMsg = 'not configured';
+      if (redisCfg.url && redisCfg.token) {
         try {
-          state = await loadState();
-          redisConnected = true;
+          await redisCmd(['PING']);
+          redisOk = true;
+          redisMsg = 'ok';
         } catch (e) {
-          redisError = String(e.message || e);
+          redisMsg = e.message;
         }
       }
-
       return sendJson(res, 200, {
-        ok: redisCfg.ok && redisConnected,
-        time: now.iso,
-        colomboDate: now.date,
-        colomboTime: now.time,
-        redisKey: STATE_KEY,
-        redisConfigured: redisCfg.ok,
-        redisConnected: redisConnected,
-        redisError: redisError || undefined,
-        adminConfigured: Boolean(process.env.ADMIN_PASSWORD),
-        tokenSecretConfigured: Boolean(process.env.ADMIN_TOKEN_SECRET),
-        deviceApiKeyEnabled: Boolean(String(process.env.DEVICE_API_KEY || '').trim()),
-        lastDeviceSync: state.lastDeviceSync,
-        deviceInfo: state.deviceInfo,
-        counts: {
-          bookings: state.bookings.length,
-          meetings: state.meetings.length,
-          blocks: state.blocks.length
-        }
+        ok: true,
+        version: '4.0.0',
+        node: process.version,
+        timezone: TZ_NAME,
+        serverTimeLabel: formatColomboDateTime(now),
+        redisConfigured: Boolean(redisCfg.url && redisCfg.token),
+        redisOk,
+        redisMsg,
+        adminPasswordSet: Boolean(getAdminPassword()),
+        deviceKeySet: Boolean(getDeviceApiKey())
       });
     }
 
-    // POST /api/admin/login (no Redis needed)
-    if (method === 'POST' && route === 'admin/login') {
-      const expectedPass = String(process.env.ADMIN_PASSWORD || '');
-      if (!expectedPass) {
-        return sendJson(res, 500, {
+    /* --- POST /api/admin/login --- */
+    if (route === 'admin/login' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.__parseError) {
+        return sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'Invalid JSON request body.' });
+      }
+      const adminPass = getAdminPassword();
+      if (!adminPass) {
+        return sendJson(res, 503, {
           ok: false,
-          error: 'ADMIN_PASSWORD is not configured in Vercel Environment Variables.'
+          code: 'ADMIN_PASSWORD_MISSING',
+          error: 'Set ADMIN_PASSWORD in Vercel Environment Variables and redeploy.'
         });
       }
-      const expectedUser = String(process.env.ADMIN_USERNAME || 'admin');
-      const body = await parseBody(req);
-      const user = String(body.username || '').trim();
-      const pass = String(body.password || '');
-      if (!safeEqual(user, expectedUser) || !safeEqual(pass, expectedPass)) {
-        return sendJson(res, 401, { ok: false, error: 'Invalid username or password.' });
+      if (!safeEqual(body.password || '', adminPass)) {
+        return sendJson(res, 401, { ok: false, code: 'INVALID_PASSWORD', error: 'Wrong admin password.' });
       }
-      return sendJson(res, 200, { ok: true, token: signAdminToken(expectedUser) });
+      return sendJson(res, 200, { ok: true, token: createAdminToken() });
     }
 
-    // Load persistent state for all remaining routes
-    const state = await loadState();
+    /* --- Load & Reconcile DB --- */
+    const db = await loadDb();
+    let dirty = reconcileDb(db, now);
 
-    // GET /api/state
-    if (method === 'GET' && route === 'state') {
-      const ctx = dmComputeSessionContext(state);
-      const live = buildLivePayload(state, ctx);
+    /* --- GET /api/state or GET /api/desk --- */
+    if ((route === 'state' || route === 'desk' || route === '') && req.method === 'GET') {
+      if (dirty) await saveDb(db);
+      const snapshot = buildSnapshot(db, now);
+      const upcoming = db.bookings
+        .filter((b) => !isClosedBooking(b) && b.endAt > now)
+        .sort((a, b) => a.startAt - b.startAt);
       return sendJson(res, 200, {
         ok: true,
-        deskStatus: state.deskStatus,
-        effectiveStatus: live.effectiveStatus,
-        statusNote: state.statusNote,
-        statusSubtitle: state.statusNote || live.effectiveStatus,
-        currentUser: state.currentUser,
-        bookings: state.bookings,
-        meetings: state.meetings,
-        blocks: state.blocks,
-        pendingReminder: ctx.pendingReminder,
-        buzzerAlert: state.buzzerAlert,
-        lastDeviceSync: state.lastDeviceSync,
-        deviceInfo: state.deviceInfo,
-        deviceSession: dmEnsureSession(state),
-        oledLine1: live.line1,
-        oledLine2: live.line2,
-        oledLine3: live.line3
+        state: snapshot,
+        bookings: upcoming.map((b) => ({
+          ...b,
+          startLabel: formatColomboDateTime(b.startAt),
+          endLabel: formatColomboDateTime(b.endAt),
+          returnLabel: b.returnAt ? formatColomboTime(b.returnAt) : ''
+        })),
+        blackouts: db.blackouts.filter((bl) => bl.endAt > now).sort((a, b) => a.startAt - b.startAt)
       });
     }
 
-    // POST / GET /api/device/sync
-    if ((method === 'POST' || method === 'GET') && route === 'device/sync') {
-      if (!verifyDeviceKey(req)) {
-        return sendJson(res, 401, { ok: false, error: 'Invalid X-Device-API-Key' });
-      }
-      const nowPre = dmGetColomboNow();
-      let changed = false;
+    /* --- GET /api/bookings --- */
+    if (route === 'bookings' && req.method === 'GET') {
+      if (dirty) await saveDb(db);
+      const includeAll = query.get('all') === '1';
+      const list = (includeAll ? db.bookings : db.bookings.filter((b) => !isClosedBooking(b)))
+        .slice()
+        .sort((a, b) => b.startAt - a.startAt)
+        .map((b) => ({
+          ...b,
+          startLabel: formatColomboDateTime(b.startAt),
+          endLabel: formatColomboDateTime(b.endAt),
+          returnLabel: b.returnAt ? formatColomboTime(b.returnAt) : ''
+        }));
+      return sendJson(res, 200, { ok: true, bookings: list });
+    }
 
-      if (method === 'POST') {
-        const body = await parseBody(req);
-        state.lastDeviceSync = nowPre.iso;
-        state.deviceInfo = {
-          fw: typeof body.fw === 'string' ? body.fw.slice(0, 40) : ((state.deviceInfo && state.deviceInfo.fw) || '-'),
-          ip: typeof body.ip === 'string' ? body.ip.slice(0, 40) : ((state.deviceInfo && state.deviceInfo.ip) || '-'),
-          rssi: Number.isFinite(Number(body.rssi)) ? Number(body.rssi) : null,
-          uptimeSec: Number.isFinite(Number(body.uptimeSec)) ? Number(body.uptimeSec) : 0
-        };
-        changed = true;
-        if (body.event && typeof body.event === 'object' && body.event.action) {
-          dmApplySessionAction(state, body.event);
+    /* --- POST /api/bookings (create booking or meeting) --- */
+    if (route === 'bookings' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body.__parseError) {
+        return sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'Invalid JSON request body.' });
+      }
+      const isAdmin = verifyAdminToken(req);
+      const type = String(body.type || 'DESK').toUpperCase() === 'MEETING' ? 'MEETING' : 'DESK';
+      const immediate = Boolean(body.startNow);
+
+      let startAt = immediate ? now : parseTimestampMs(body.startAt);
+      let endAt = parseTimestampMs(body.endAt);
+      if (immediate && (!Number.isFinite(endAt) || endAt <= startAt)) {
+        const mins = clampInt(
+          body.minutes,
+          1,
+          480,
+          type === 'MEETING' ? db.settings.defaultMeetingMin : db.settings.defaultWalkUpMin
+        );
+        endAt = startAt + mins * 60000;
+      }
+
+      if (!Number.isFinite(startAt) || !Number.isFinite(endAt)) {
+        return sendJson(res, 400, { ok: false, code: 'INVALID_TIME', error: 'Provide valid start and end times.' });
+      }
+      if (endAt <= startAt) {
+        return sendJson(res, 400, { ok: false, code: 'INVALID_RANGE', error: 'End time must be after start time.' });
+      }
+      if (endAt <= now) {
+        return sendJson(res, 400, { ok: false, code: 'PAST_TIME', error: 'Booking end time is in the past.' });
+      }
+
+      // Allow slight clock drift when scheduling right at "now"
+      if (startAt < now - 2 * 60000 && !isAdmin) {
+        return sendJson(res, 400, { ok: false, code: 'PAST_START', error: 'Start time cannot be in the past.' });
+      }
+
+      const conflict = findConflict(db, startAt, endAt);
+      if (conflict) {
+        return sendJson(res, 409, { ok: false, code: 'CONFLICT', error: conflict });
+      }
+
+      const isActiveNow = now >= startAt && now < endAt;
+      // Scheduled DESK booking waits for B1 confirmation; immediate Walk-Up checks in right away
+      const autoCheckIn = type === 'MEETING' || (immediate && isActiveNow);
+      const initialStatus =
+        type === 'MEETING'
+          ? isActiveNow
+            ? 'MEETING'
+            : 'SCHEDULED'
+          : isActiveNow
+            ? autoCheckIn
+              ? 'OCCUPIED'
+              : 'AWAITING_CHECKIN'
+            : 'SCHEDULED';
+
+      const booking = {
+        id: makeId(type === 'MEETING' ? 'mt' : 'bk'),
+        type,
+        name: sanitizeText(body.name, 32, type === 'MEETING' ? 'Meeting' : 'Guest'),
+        purpose: sanitizeText(body.purpose, 48, type === 'MEETING' ? 'Meeting' : 'Desk Session'),
+        startAt,
+        endAt,
+        status: initialStatus,
+        checkedIn: autoCheckIn,
+        checkedInAt: autoCheckIn && isActiveNow ? now : null,
+        tempOut: type === 'MEETING' && isActiveNow,
+        tempOutStartedAt: type === 'MEETING' && isActiveNow ? now : null,
+        tempOutReason: type === 'MEETING' && isActiveNow ? 'MEETING' : '',
+        returnAt: type === 'MEETING' && isActiveNow ? endAt : null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null
+      };
+
+      db.bookings.push(booking);
+      addLog(
+        db,
+        now,
+        isAdmin ? 'ADMIN' : 'WEB',
+        type === 'MEETING' ? 'MEETING_BOOKED' : 'BOOKING_CREATED',
+        `${booking.name} (${formatColomboTime(startAt)}-${formatColomboTime(endAt)})`
+      );
+      reconcileDb(db, now);
+      await saveDb(db);
+      return sendJson(res, 201, { ok: true, booking, state: buildSnapshot(db, now) });
+    }
+
+    /* --- DELETE /api/bookings/:id --- */
+    if (route.startsWith('bookings/') && req.method === 'DELETE') {
+      const id = route.split('/')[1];
+      const idx = db.bookings.findIndex((b) => b.id === id);
+      if (idx === -1) {
+        return sendJson(res, 404, { ok: false, code: 'NOT_FOUND', error: 'Booking not found.' });
+      }
+      const target = db.bookings[idx];
+      target.status = 'CANCELLED';
+      target.completedAt = now;
+      clearTempOutFields(target);
+      target.updatedAt = now;
+      addLog(db, now, verifyAdminToken(req) ? 'ADMIN' : 'WEB', 'BOOKING_CANCELLED', `${target.name} (${formatColomboTime(target.startAt)})`);
+      reconcileDb(db, now);
+      await saveDb(db);
+      return sendJson(res, 200, { ok: true, state: buildSnapshot(db, now) });
+    }
+
+    /* --- POST /api/device/sync (ESP32-C3 or Admin Mirror) --- */
+    if ((route === 'device/sync' || route === 'desk') && (req.method === 'POST' || req.method === 'PUT')) {
+      if (!verifyDeviceAuth(req)) {
+        return sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Invalid device API key or admin token.' });
+      }
+      const body = await readJsonBody(req);
+      if (body.__parseError) {
+        return sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'Invalid JSON request body.' });
+      }
+
+      const actor = verifyAdminToken(req) && body.source === 'ADMIN_MIRROR' ? 'ADMIN' : 'ESP32';
+      if (actor === 'ESP32') {
+        db.device.lastSeenAt = now;
+        if (body.rssi !== undefined) db.device.rssi = clampInt(body.rssi, -120, 0, null);
+        if (body.fw) db.device.fw = sanitizeText(body.fw, 20);
+        dirty = true;
+      }
+
+      if (body.ackBuzzerId && db.pendingBuzzer?.id === body.ackBuzzerId) {
+        db.pendingBuzzer = null;
+        dirty = true;
+      }
+
+      const rawAction = body.action ?? body.event ?? body.command ?? 'SYNC';
+      let result = { ok: true, message: 'Synced' };
+      if (normalizeAction(rawAction) !== 'SYNC') {
+        result = executeAction(db, now, actor, rawAction, body);
+        if (result.ok) {
+          reconcileDb(db, now);
+          dirty = true;
         }
       }
 
-      if (changed) {
-        await saveState(state);
+      if (dirty) await saveDb(db);
+      const snapshot = buildSnapshot(db, now);
+      if (!result.ok) {
+        return sendJson(res, result.status || 400, {
+          ok: false,
+          code: result.code || 'ACTION_FAILED',
+          error: result.error,
+          state: snapshot
+        });
       }
-
-      const ctx = dmComputeSessionContext(state);
-      const live = buildLivePayload(state, ctx);
-      const ds = dmEnsureSession(state);
-      const alertPattern = ctx.pendingReminder
-        ? 'meeting'
-        : ((state.buzzerAlert && state.buzzerAlert.pattern) || 'none');
-
       return sendJson(res, 200, {
         ok: true,
-        epochSec: ctx.now.epochSec,
-        status: live.effectiveStatus,
-        line1: live.line1,
-        line2: live.line2,
-        line3: live.line3,
-        activeKind: ctx.active.kind,
-        activeId: ctx.active.id,
-        activeTitle: ctx.active.title,
-        activeStartEpoch: ctx.active.startEp,
-        activeEndEpoch: ctx.active.endEp,
-        arrived: live.arrived,
-        arrivalEpoch: live.arrivalEpoch,
-        tempOut: live.tempOut,
-        tempOutEpoch: live.tempOutEpoch,
-        nextKind: ctx.next ? ctx.next.kind : 'none',
-        nextTitle: ctx.next ? ctx.next.title : '',
-        nextStartEpoch: ctx.next ? ctx.next.startEp : 0,
-        nextEndEpoch: ctx.next ? ctx.next.endEp : 0,
-        lastEventId: ds.lastEventId || '',
-        ledGreen: live.effectiveStatus === 'FREE' || live.effectiveStatus === 'AWAY',
-        ledRed: live.effectiveStatus !== 'FREE',
-        buzzer: alertPattern,
-        buzzerNonce: (state.buzzerAlert && state.buzzerAlert.nonce) || 0
+        message: result.message,
+        state: snapshot
       });
     }
 
-    // POST /api/bookings
-    if (method === 'POST' && route === 'bookings') {
-      const body = await parseBody(req);
-      const title = String(body.title || '').trim();
-      const person = String(body.person || '').trim();
-      const date = String(body.date || '').trim();
-      const start = String(body.start || '').trim();
-      const end = String(body.end || '').trim();
-      const notes = String(body.notes || '').trim();
+    /* --- Protected Admin Routes (/api/admin/*) --- */
+    if (route.startsWith('admin/')) {
+      if (!verifyAdminToken(req)) {
+        return sendJson(res, 401, { ok: false, code: 'ADMIN_UNAUTHORIZED', error: 'Admin login required or session expired.' });
+      }
 
-      if (!title || !person || !YMD_RE.test(date) || !HM_RE.test(start) || !HM_RE.test(end)) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid booking fields.' });
+      /* POST /api/admin/mirror */
+      if (route === 'admin/mirror' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (body.__parseError) {
+          return sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'Invalid JSON request body.' });
+        }
+        const rawAction = body.action ?? body.event ?? body.command ?? '';
+        const result = executeAction(db, now, 'ADMIN', rawAction, body);
+        reconcileDb(db, now);
+        if (dirty || result.ok) await saveDb(db);
+
+        const snapshot = buildSnapshot(db, now);
+        if (!result.ok) {
+          return sendJson(res, result.status || 400, {
+            ok: false,
+            code: result.code || 'ACTION_FAILED',
+            error: result.error,
+            state: snapshot
+          });
+        }
+        return sendJson(res, 200, { ok: true, message: result.message, state: snapshot });
       }
-      const sMin = dmToMin(start);
-      const eMin = dmToMin(end);
-      if (sMin < 0 || eMin <= sMin) {
-        return sendJson(res, 400, { ok: false, error: 'End time must be after start time.' });
+
+      /* GET /api/admin/logs */
+      if (route === 'admin/logs' && req.method === 'GET') {
+        if (dirty) await saveDb(db);
+        return sendJson(res, 200, {
+          ok: true,
+          logs: db.logs.slice().reverse(),
+          bookings: db.bookings.slice().sort((a, b) => b.startAt - a.startAt).map((b) => ({
+            ...b,
+            startLabel: formatColomboDateTime(b.startAt),
+            endLabel: formatColomboDateTime(b.endAt),
+            returnLabel: b.returnAt ? formatColomboTime(b.returnAt) : ''
+          })),
+          blackouts: db.blackouts.slice().sort((a, b) => b.startAt - a.startAt),
+          settings: db.settings,
+          device: db.device
+        });
       }
-      const conflict = findConflict(state, date, sMin, eMin, '');
-      if (conflict) {
-        return sendJson(res, 409, { ok: false, error: 'Conflicts with ' + conflict });
+
+      /* POST /api/admin/settings */
+      if (route === 'admin/settings' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (body.__parseError) {
+          return sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'Invalid JSON request body.' });
+        }
+        if (body.deskName !== undefined) db.settings.deskName = sanitizeText(body.deskName, 24, 'DeskMate PRO');
+        if (body.checkInGraceMin !== undefined) db.settings.checkInGraceMin = clampInt(body.checkInGraceMin, 0, 120, 15);
+        if (body.defaultWalkUpMin !== undefined) db.settings.defaultWalkUpMin = clampInt(body.defaultWalkUpMin, 5, 480, 30);
+        if (body.defaultTempOutMin !== undefined) db.settings.defaultTempOutMin = clampInt(body.defaultTempOutMin, 1, 240, 15);
+        if (body.defaultMeetingMin !== undefined) db.settings.defaultMeetingMin = clampInt(body.defaultMeetingMin, 1, 480, 30);
+        if (body.extendStepMin !== undefined) db.settings.extendStepMin = clampInt(body.extendStepMin, 5, 180, 15);
+        if (body.buzzerEnabled !== undefined) db.settings.buzzerEnabled = Boolean(body.buzzerEnabled);
+        addLog(db, now, 'ADMIN', 'SETTINGS_UPDATED', `Grace=${db.settings.checkInGraceMin}m`);
+        reconcileDb(db, now);
+        await saveDb(db);
+        return sendJson(res, 200, { ok: true, settings: db.settings, state: buildSnapshot(db, now) });
       }
-      const booking = { id: makeId('bk'), title: title, person: person, date: date, start: start, end: end, notes: notes };
-      state.bookings.push(booking);
-      await saveState(state);
-      return sendJson(res, 201, { ok: true, booking: booking });
+
+      /* POST / DELETE /api/admin/blackouts */
+      if (route === 'admin/blackouts' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (body.__parseError) {
+          return sendJson(res, 400, { ok: false, code: 'BAD_JSON', error: 'Invalid JSON request body.' });
+        }
+        const startAt = parseTimestampMs(body.startAt);
+        const endAt = parseTimestampMs(body.endAt);
+        if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) {
+          return sendJson(res, 400, { ok: false, code: 'INVALID_RANGE', error: 'Provide a valid blackout start and end time.' });
+        }
+        const bl = {
+          id: makeId('bl'),
+          title: sanitizeText(body.title, 36, 'Blocked'),
+          startAt,
+          endAt,
+          createdAt: now
+        };
+        db.blackouts.push(bl);
+        addLog(db, now, 'ADMIN', 'BLACKOUT_ADDED', `${bl.title} (${formatColomboDateTime(startAt)}-${formatColomboTime(endAt)})`);
+        await saveDb(db);
+        return sendJson(res, 201, { ok: true, blackout: bl, state: buildSnapshot(db, now) });
+      }
+
+      if (route === 'admin/blackouts' && req.method === 'DELETE') {
+        const id = query.get('id');
+        db.blackouts = db.blackouts.filter((bl) => bl.id !== id);
+        addLog(db, now, 'ADMIN', 'BLACKOUT_REMOVED', id || '');
+        await saveDb(db);
+        return sendJson(res, 200, { ok: true, state: buildSnapshot(db, now) });
+      }
+
+      /* POST /api/admin/buzzer */
+      if (route === 'admin/buzzer' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = executeAction(db, now, 'ADMIN', 'BUZZ', body);
+        await saveDb(db);
+        return sendJson(res, 200, { ...result, state: buildSnapshot(db, now) });
+      }
     }
 
-    // PUT / DELETE /api/bookings/:id
-    const bkMatch = route.match(/^bookings\/([^/]+)$/);
-    if (bkMatch && (method === 'PUT' || method === 'DELETE')) {
-      if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
-      const id = decodeURIComponent(bkMatch[1]);
-      const idx = state.bookings.findIndex(function (b) { return b && b.id === id; });
-      if (idx < 0) return sendJson(res, 404, { ok: false, error: 'Booking not found.' });
-
-      if (method === 'DELETE') {
-        state.bookings.splice(idx, 1);
-        const ds = dmEnsureSession(state);
-        if (ds.activeId === id) state.deviceSession = dmEmptySession();
-        await saveState(state);
-        return sendJson(res, 200, { ok: true });
-      }
-
-      const body = await parseBody(req);
-      const title = String(body.title || '').trim();
-      const person = String(body.person || '').trim();
-      const date = String(body.date || '').trim();
-      const start = String(body.start || '').trim();
-      const end = String(body.end || '').trim();
-      const notes = String(body.notes || '').trim();
-      const sMin = dmToMin(start);
-      const eMin = dmToMin(end);
-      if (!title || !person || !YMD_RE.test(date) || sMin < 0 || eMin <= sMin) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid booking update fields.' });
-      }
-      const conflict = findConflict(state, date, sMin, eMin, id);
-      if (conflict) return sendJson(res, 409, { ok: false, error: 'Conflicts with ' + conflict });
-
-      state.bookings[idx] = Object.assign({}, state.bookings[idx], {
-        title: title, person: person, date: date, start: start, end: end, notes: notes
-      });
-      await saveState(state);
-      return sendJson(res, 200, { ok: true, booking: state.bookings[idx] });
-    }
-
-    // POST /api/meetings
-    if (method === 'POST' && route === 'meetings') {
-      const body = await parseBody(req);
-      const title = String(body.title || '').trim();
-      const date = String(body.date || '').trim();
-      const time = String(body.time || '').trim();
-      const durationMin = Math.max(5, Math.min(480, Number(body.durationMin) || 30));
-      const remindBeforeMin = Math.max(0, Math.min(120, Number(body.remindBeforeMin !== undefined ? body.remindBeforeMin : 10)));
-      const notes = String(body.notes || '').trim();
-
-      if (!title || !YMD_RE.test(date) || !HM_RE.test(time)) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid meeting fields.' });
-      }
-      const sMin = dmToMin(time);
-      const eMin = Math.min(23 * 60 + 59, sMin + durationMin);
-      if (sMin < 0 || eMin <= sMin) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid meeting time.' });
-      }
-      const conflict = findConflict(state, date, sMin, eMin, '');
-      if (conflict) return sendJson(res, 409, { ok: false, error: 'Conflicts with ' + conflict });
-
-      const meeting = {
-        id: makeId('mt'),
-        title: title,
-        date: date,
-        time: time,
-        end: dmMinToHm(eMin),
-        durationMin: durationMin,
-        remindBeforeMin: remindBeforeMin,
-        notes: notes
-      };
-      state.meetings.push(meeting);
-      await saveState(state);
-      return sendJson(res, 201, { ok: true, meeting: meeting });
-    }
-
-    // PUT / DELETE /api/meetings/:id
-    const mtMatch = route.match(/^meetings\/([^/]+)$/);
-    if (mtMatch && (method === 'PUT' || method === 'DELETE')) {
-      if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
-      const id = decodeURIComponent(mtMatch[1]);
-      const idx = state.meetings.findIndex(function (m) { return m && m.id === id; });
-      if (idx < 0) return sendJson(res, 404, { ok: false, error: 'Meeting not found.' });
-
-      if (method === 'DELETE') {
-        state.meetings.splice(idx, 1);
-        const ds = dmEnsureSession(state);
-        if (ds.activeId === id) state.deviceSession = dmEmptySession();
-        await saveState(state);
-        return sendJson(res, 200, { ok: true });
-      }
-
-      const body = await parseBody(req);
-      const title = String(body.title || '').trim();
-      const date = String(body.date || '').trim();
-      const time = String(body.time || '').trim();
-      const durationMin = Math.max(5, Math.min(480, Number(body.durationMin) || 30));
-      const remindBeforeMin = Math.max(0, Math.min(120, Number(body.remindBeforeMin !== undefined ? body.remindBeforeMin : 10)));
-      const notes = String(body.notes || '').trim();
-      const sMin = dmToMin(time);
-      const eMin = Math.min(23 * 60 + 59, sMin + durationMin);
-      if (!title || !YMD_RE.test(date) || sMin < 0 || eMin <= sMin) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid meeting update fields.' });
-      }
-      const conflict = findConflict(state, date, sMin, eMin, id);
-      if (conflict) return sendJson(res, 409, { ok: false, error: 'Conflicts with ' + conflict });
-
-      state.meetings[idx] = Object.assign({}, state.meetings[idx], {
-        title: title,
-        date: date,
-        time: time,
-        end: dmMinToHm(eMin),
-        durationMin: durationMin,
-        remindBeforeMin: remindBeforeMin,
-        notes: notes
-      });
-      await saveState(state);
-      return sendJson(res, 200, { ok: true, meeting: state.meetings[idx] });
-    }
-
-    // POST /api/admin/blocks
-    if (method === 'POST' && route === 'admin/blocks') {
-      if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
-      const body = await parseBody(req);
-      const title = String(body.title || '').trim();
-      const recurringDaily = Boolean(body.recurringDaily);
-      const date = String(body.date || '').trim();
-      const start = String(body.start || '').trim();
-      const end = String(body.end || '').trim();
-      const reason = String(body.reason || '').trim();
-      const sMin = dmToMin(start);
-      const eMin = dmToMin(end);
-
-      if (!title || (!recurringDaily && !YMD_RE.test(date)) || sMin < 0 || eMin <= sMin) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid block fields.' });
-      }
-      const block = {
-        id: makeId('bl'),
-        title: title,
-        date: recurringDaily ? '' : date,
-        start: start,
-        end: end,
-        reason: reason,
-        recurringDaily: recurringDaily
-      };
-      state.blocks.push(block);
-      await saveState(state);
-      return sendJson(res, 201, { ok: true, block: block });
-    }
-
-    // DELETE /api/admin/blocks/:id
-    const blMatch = route.match(/^admin\/blocks\/([^/]+)$/);
-    if (blMatch && method === 'DELETE') {
-      if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
-      const id = decodeURIComponent(blMatch[1]);
-      const idx = state.blocks.findIndex(function (b) { return b && b.id === id; });
-      if (idx < 0) return sendJson(res, 404, { ok: false, error: 'Block not found.' });
-      state.blocks.splice(idx, 1);
-      await saveState(state);
-      return sendJson(res, 200, { ok: true });
-    }
-
-    // POST /api/admin/status
-    if (method === 'POST' && route === 'admin/status') {
-      if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
-      const body = await parseBody(req);
-      const allowed = ['FREE', 'OCCUPIED', 'AWAY', 'MEETING', 'BLOCKED'];
-      const st = String(body.deskStatus || '').toUpperCase();
-      if (allowed.indexOf(st) === -1) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid desk status.' });
-      }
-      state.deskStatus = st;
-      state.currentUser = String(body.currentUser || '').trim();
-      state.statusNote = String(body.statusNote || '').trim();
-      if (st === 'FREE') {
-        const ds = dmEnsureSession(state);
-        ds.arrived = false;
-        ds.tempOut = false;
-        ds.tempOutAt = null;
-      }
-      await saveState(state);
-      return sendJson(res, 200, { ok: true, deskStatus: st });
-    }
-
-    // POST /api/admin/buzzer
-    if (method === 'POST' && route === 'admin/buzzer') {
-      if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
-      const body = await parseBody(req);
-      const allowed = ['none', 'short', 'double', 'meeting'];
-      const pattern = String(body.pattern || 'short');
-      if (allowed.indexOf(pattern) === -1) {
-        return sendJson(res, 400, { ok: false, error: 'Invalid buzzer pattern.' });
-      }
-      const prevNonce = (state.buzzerAlert && Number(state.buzzerAlert.nonce)) || 0;
-      state.buzzerAlert = {
-        pattern: pattern,
-        nonce: prevNonce + 1,
-        at: dmGetColomboNow().iso
-      };
-      await saveState(state);
-      return sendJson(res, 200, { ok: true, buzzerAlert: state.buzzerAlert });
-    }
-
-    // POST /api/admin/session-action
-    if (method === 'POST' && route === 'admin/session-action') {
-      if (!verifyAdmin(req)) return sendJson(res, 401, { ok: false, error: 'Admin login required.' });
-      const body = await parseBody(req);
-      const ok = dmApplySessionAction(state, body);
-      if (!ok) return sendJson(res, 400, { ok: false, error: 'Invalid session action.' });
-      await saveState(state);
-      return sendJson(res, 200, { ok: true, deviceSession: dmEnsureSession(state) });
-    }
-
-    return sendJson(res, 404, { ok: false, error: 'Unknown route: ' + route });
+    return sendJson(res, 404, { ok: false, code: 'ROUTE_NOT_FOUND', error: `Route not found: /api/${route}` });
   } catch (err) {
-    return sendJson(res, 500, {
+    console.error('[DeskMate API Error]', err);
+    return sendJson(res, err?.status || 500, {
       ok: false,
-      configMissing: err && err.code === 'REDIS_CONFIG_MISSING',
-      error: String((err && err.message) || err)
+      code: err?.code || 'INTERNAL_ERROR',
+      error: err?.message || 'Unexpected server error'
     });
   }
-};
+}
