@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DeskMate Pro — Smart Desk Control</title>
+  <title>DeskMate PRO — Smart Desk Portal</title>
   <meta name="theme-color" content="#0c0f10" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230c0f10'/%3E%3Crect x='7' y='7' width='50' height='50' rx='16' fill='%23121617' stroke='%23f8fafc' stroke-width='2.6'/%3E%3Crect x='20' y='20' width='9' height='15' rx='4.5' fill='%2334f596'/%3E%3Crect x='35' y='20' width='9' height='15' rx='4.5' fill='%2334f596'/%3E%3Cpath d='M25 43c4.2 3.2 9.8 3.2 14 0' fill='none' stroke='%2334f596' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="apple-touch-icon" href="./icon.png" />
@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- Ambient GPU-friendly background glow & micro grid -->
+  <!-- Ambient Background -->
   <div class="bg-layer" aria-hidden="true">
     <div class="orb orb-1"></div>
     <div class="orb orb-2"></div>
@@ -21,9 +21,9 @@
   </div>
 
   <div class="app-shell">
-    <!-- Top Header -->
+    <!-- Sticky Header with Navigation Tabs -->
     <header class="topbar reveal">
-      <div class="brand">
+      <div class="brand" data-go-tab="overview" role="button" tabindex="0" aria-label="DeskMate PRO Home">
         <div class="brand-icon" aria-hidden="true">
           <svg viewBox="0 0 64 64" class="mini-face">
             <rect x="4" y="4" width="56" height="56" rx="18" class="mini-shell" />
@@ -33,11 +33,48 @@
           </svg>
         </div>
         <div class="brand-copy">
-          <div class="brand-name">DeskMate <span>Pro</span></div>
+          <div class="brand-name">DeskMate <span>PRO</span></div>
           <div class="brand-sub"><span id="liveClock">--:--:--</span> · <span id="liveDate">Colombo</span></div>
         </div>
       </div>
 
+      <!-- Primary Header Navigation -->
+      <nav class="nav-tabs" aria-label="Main navigation">
+        <button class="nav-tab active" data-tab="overview" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+          </svg>
+          <span>Overview</span>
+        </button>
+
+        <button class="nav-tab" data-tab="book" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+            <path d="M16 2v4M8 2v4M3 10h18M12 14v4M10 16h4"></path>
+          </svg>
+          <span>Book</span>
+        </button>
+
+        <button class="nav-tab" data-tab="schedule" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>
+          </svg>
+          <span>Schedule</span>
+        </button>
+
+        <button class="nav-tab" data-tab="admin" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <span id="adminNavBadge">Admin</span>
+        </button>
+      </nav>
+
+      <!-- Right Utility Actions -->
       <div class="topbar-actions">
         <div id="devicePill" class="device-pill offline" title="ESP32-C3 Sync Heartbeat">
           <span class="pulse-dot"></span>
@@ -53,14 +90,6 @@
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
           </svg>
         </button>
-
-        <button id="adminOpenBtn" class="admin-btn" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="11" width="18" height="11" rx="2"></rect>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-          </svg>
-          <span id="adminBadge">Admin</span>
-        </button>
       </div>
     </header>
 
@@ -73,246 +102,252 @@
       </div>
     </div>
 
-    <!-- Hero Status + Animated Face Mascot + Live OLED Twin -->
-    <section id="heroCard" class="hero-card reveal" style="--delay:60ms">
-      <div class="hero-left">
-        <button id="heroMascot" class="mascot-stage" type="button" title="Click me!" aria-label="DeskMate status mascot">
-          <span class="mascot-halo" aria-hidden="true"></span>
-          <span class="mascot-ripple" aria-hidden="true"></span>
+    <!-- ===================================================
+         PAGE 1: OVERVIEW
+         =================================================== -->
+    <main id="page-overview" class="tab-page active">
+      <section class="hero-card reveal" style="--delay:40ms">
+        <div class="hero-left">
+          <button id="heroMascot" class="mascot-stage" type="button" title="Click me!" aria-label="DeskMate status mascot">
+            <span class="mascot-halo" aria-hidden="true"></span>
+            <span class="mascot-ripple" aria-hidden="true"></span>
 
-          <!-- Progress Ring around the smiling face -->
-          <svg class="face-ring-svg" viewBox="0 0 200 200" aria-hidden="true">
-            <circle cx="100" cy="100" r="92" class="face-ring-track" />
-            <circle cx="100" cy="100" r="92" id="faceRingProgress" class="face-ring-fill" />
-          </svg>
+            <!-- Outer Progress Ring -->
+            <svg class="face-ring-svg" viewBox="0 0 200 200" aria-hidden="true">
+              <circle cx="100" cy="100" r="92" class="face-ring-track" />
+              <circle cx="100" cy="100" r="92" id="faceRingProgress" class="face-ring-fill" />
+            </svg>
 
-          <!-- Signature DeskMate Squircle Smiling Face -->
-          <svg class="hero-face-svg" viewBox="0 0 140 140" aria-hidden="true">
-            <defs>
-              <filter id="dmGlow" x="-40%" y="-40%" width="180%" height="180%">
-                <feGaussianBlur stdDeviation="4.5" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-              <linearGradient id="dmShellGrad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stop-color="#1b2123" />
-                <stop offset="100%" stop-color="#0b0d0e" />
-              </linearGradient>
-            </defs>
+            <!-- Always-Green Signature Squircle Smiling Face -->
+            <svg class="hero-face-svg" viewBox="0 0 140 140" aria-hidden="true">
+              <defs>
+                <filter id="dmGlow" x="-40%" y="-40%" width="180%" height="180%">
+                  <feGaussianBlur stdDeviation="4.2" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+                <linearGradient id="dmShellGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#1b2123" />
+                  <stop offset="100%" stop-color="#0b0d0e" />
+                </linearGradient>
+              </defs>
 
-            <rect x="8" y="8" width="124" height="124" rx="38" class="face-shell" />
-            <rect x="11" y="11" width="118" height="118" rx="35" class="face-inner-sheen" />
+              <rect x="8" y="8" width="124" height="124" rx="38" class="face-shell" />
+              <rect x="11" y="11" width="118" height="118" rx="35" class="face-inner-sheen" />
 
-            <g id="faceFeatures" filter="url(#dmGlow)">
-              <g id="faceEyesGroup" class="face-eyes-group">
-                <rect id="eyeLeft" x="40" y="38" width="21" height="36" rx="10.5" class="face-eye left-eye" />
-                <rect id="eyeRight" x="79" y="38" width="21" height="36" rx="10.5" class="face-eye right-eye" />
+              <g id="faceFeatures" filter="url(#dmGlow)">
+                <g id="faceEyesGroup" class="face-eyes-group">
+                  <rect id="eyeLeft" x="40" y="38" width="21" height="36" rx="10.5" class="face-eye left-eye" />
+                  <rect id="eyeRight" x="79" y="38" width="21" height="36" rx="10.5" class="face-eye right-eye" />
+                </g>
+                <path id="faceMouth" d="M51 94 C61 104, 79 104, 89 94" class="face-mouth" />
               </g>
-              <path id="faceMouth" d="M51 94 C61 104, 79 104, 89 94" class="face-mouth" />
-            </g>
-          </svg>
-        </button>
-
-        <div id="faceStatusBadge" class="status-chip">
-          <span class="chip-dot"></span>
-          <span id="heroStatusLabel">FREE</span>
-        </div>
-      </div>
-
-      <div class="hero-center">
-        <div class="hero-eyebrow">LIVE DESK STATUS</div>
-        <h1 id="heroHeadline" class="hero-title">Desk is Free</h1>
-        <p id="heroSubtitle" class="hero-sub">Available right now — tap a slot below to book instantly.</p>
-
-        <div id="heroTimerWrap" class="hero-timer hidden">
-          <div class="timer-pill">
-            <span id="heroCountdownLabel" class="timer-lbl">Remaining</span>
-            <span id="heroCountdown" class="timer-val">00:00</span>
-          </div>
-        </div>
-
-        <div id="heroNextBox" class="next-slot">
-          <span class="next-tag">NEXT</span>
-          <span id="heroNextText">No upcoming events scheduled today</span>
-        </div>
-
-        <!-- Admin quick session actions (hidden until admin logs in) -->
-        <div id="sessionQuickRow" class="session-quick hidden">
-          <button class="q-act session-act" data-action="confirm_arrival" type="button">Check In (B1)</button>
-          <button class="q-act session-act" data-action="temp_out" type="button">Temp Out</button>
-          <button class="q-act session-act" data-action="return_desk" type="button">Return</button>
-          <button class="q-act danger session-act" data-action="end_session" type="button">End Session</button>
-        </div>
-      </div>
-
-      <!-- Mini Live ESP32-C3 OLED Hardware Preview -->
-      <div class="hero-right">
-        <div class="oled-bezel">
-          <div class="oled-top-leds">
-            <span class="hw-label">ESP32-C3 OLED</span>
-            <div class="led-pair">
-              <span id="ledGreenDot" class="hw-led green" title="Green LED (GPIO 1)"></span>
-              <span id="ledRedDot" class="hw-led red" title="Red LED (GPIO 0)"></span>
-            </div>
-          </div>
-
-          <div id="oledScreen" class="oled-screen">
-            <div class="oled-header">
-              <span id="oledTime">--:--</span>
-              <span id="oledConn">SYNC...</span>
-            </div>
-            <div class="oled-body">
-              <div class="oled-lines">
-                <div id="oledL1" class="oled-l1">DESK FREE</div>
-                <div id="oledL2" class="oled-l2">Available now</div>
-                <div id="oledL3" class="oled-l3">No events</div>
-              </div>
-              <svg class="oled-ring-svg" viewBox="0 0 36 36" aria-hidden="true">
-                <circle cx="18" cy="18" r="13" class="oled-ring-track" />
-                <circle cx="18" cy="18" r="13" id="oledRingArc" class="oled-ring-fill" />
-                <text x="18" y="21" text-anchor="middle" id="oledRingTxt" class="oled-ring-txt">OK</text>
-              </svg>
-            </div>
-            <div id="oledFooter" class="oled-footer">B1:BOOK   HOLD B1:1H</div>
-          </div>
-
-          <div id="deviceMetaLine" class="device-meta">Waiting for hardware heartbeat…</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Live KPI Strip -->
-    <section class="kpi-strip reveal" style="--delay:120ms">
-      <div class="kpi-card">
-        <span class="kpi-label">Bookings</span>
-        <strong id="kpiBookings" class="kpi-val">0</strong>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Meetings</span>
-        <strong id="kpiMeetings" class="kpi-val">0</strong>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Time Blocks</span>
-        <strong id="kpiBlocks" class="kpi-val">0</strong>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Last ESP Sync</span>
-        <strong id="kpiSyncAgo" class="kpi-val mono">—</strong>
-      </div>
-    </section>
-
-    <!-- Action Forms: Book Desk + Schedule Meeting -->
-    <section class="forms-grid reveal" style="--delay:170ms">
-      <div class="glass-card">
-        <div class="card-head">
-          <h2>Book Desk</h2>
-          <div class="dur-pills" role="group" aria-label="Quick duration">
-            <button type="button" class="dur-pill" data-mins="30">30m</button>
-            <button type="button" class="dur-pill active" data-mins="60">1h</button>
-            <button type="button" class="dur-pill" data-mins="120">2h</button>
-            <button type="button" class="dur-pill" data-mins="240">4h</button>
-          </div>
-        </div>
-        <form id="bookingForm" class="dm-form" autocomplete="off">
-          <div class="field-row">
-            <label>Your Name
-              <input id="bkPerson" type="text" placeholder="e.g. Isuru" required />
-            </label>
-            <label>Purpose / Title
-              <input id="bkTitle" type="text" placeholder="e.g. Lab Report Work" required />
-            </label>
-          </div>
-          <div class="field-row three">
-            <label>Date
-              <input id="bkDate" type="date" required />
-            </label>
-            <label>Start
-              <input id="bkStart" type="time" required />
-            </label>
-            <label>End
-              <input id="bkEnd" type="time" required />
-            </label>
-          </div>
-          <label>Notes <span class="opt">(optional)</span>
-            <input id="bkNotes" type="text" placeholder="Optional note for desk screen" />
-          </label>
-          <button id="bkSubmitBtn" type="submit" class="primary-btn">
-            <span>Reserve Desk Slot</span>
+            </svg>
           </button>
-        </form>
-      </div>
 
-      <div class="glass-card">
-        <div class="card-head">
-          <h2>Schedule Meeting</h2>
-          <span class="head-hint">Triggers ESP32 reminder buzzer</span>
-        </div>
-        <form id="meetingForm" class="dm-form" autocomplete="off">
-          <label>Meeting Title
-            <input id="mtTitle" type="text" placeholder="e.g. Supervisor Sync" required />
-          </label>
-          <div class="field-row three">
-            <label>Date
-              <input id="mtDate" type="date" required />
-            </label>
-            <label>Time
-              <input id="mtTime" type="time" required />
-            </label>
-            <label>Duration (min)
-              <input id="mtDuration" type="number" min="5" max="480" value="30" required />
-            </label>
+          <div class="status-chip">
+            <span class="chip-dot"></span>
+            <span id="heroStatusLabel">FREE</span>
           </div>
-          <div class="field-row">
-            <label>Remind Before (min)
-              <input id="mtRemind" type="number" min="0" max="120" value="10" required />
-            </label>
+        </div>
+
+        <div class="hero-center">
+          <div class="hero-eyebrow">LIVE DESK STATUS</div>
+          <h1 id="heroHeadline" class="hero-title">Desk is Free</h1>
+          <p id="heroSubtitle" class="hero-sub">Available right now — reserve a slot or press B1 on the desk unit.</p>
+
+          <div id="heroSessionMeta" class="session-badge-row hidden"></div>
+
+          <div class="hero-metrics-row">
+            <div id="heroTimerWrap" class="timer-pill hidden">
+              <span id="heroCountdownLabel" class="timer-lbl">Remaining</span>
+              <span id="heroCountdown" class="timer-val">00:00</span>
+            </div>
+
+            <div class="next-slot">
+              <span class="next-tag">NEXT</span>
+              <span id="heroNextText">No upcoming events scheduled</span>
+            </div>
+          </div>
+
+          <div class="hero-cta-row">
+            <button id="goBookBtn" class="primary-btn" type="button">Book a Slot</button>
+            <button id="goMeetingBtn" class="secondary-btn" type="button">Add Meeting</button>
+            <button id="goScheduleBtn" class="ghost-btn tall" type="button">View Schedule</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live KPI Strip -->
+      <section class="kpi-strip reveal" style="--delay:90ms">
+        <div class="kpi-card">
+          <span class="kpi-label">Bookings</span>
+          <strong id="kpiBookings" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Meetings</span>
+          <strong id="kpiMeetings" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Time Blocks</span>
+          <strong id="kpiBlocks" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Last ESP Sync</span>
+          <strong id="kpiSyncAgo" class="kpi-val mono">—</strong>
+        </div>
+      </section>
+
+      <!-- Today's Agenda Preview -->
+      <section class="glass-card reveal" style="--delay:140ms">
+        <div class="card-head">
+          <div>
+            <h2>Today's Agenda</h2>
+            <p class="card-sub">Bookings, meetings, and active blocks for today (Asia/Colombo)</p>
+          </div>
+          <div class="head-actions">
+            <button id="overviewRefreshBtn" class="ghost-btn" type="button">↻ Refresh</button>
+          </div>
+        </div>
+        <div id="todayAgendaList" class="items-list"></div>
+      </section>
+    </main>
+
+    <!-- ===================================================
+         PAGE 2: BOOK & SCHEDULE MEETING
+         =================================================== -->
+    <main id="page-book" class="tab-page">
+      <section class="forms-grid reveal">
+        <div class="glass-card">
+          <div class="card-head">
+            <h2>Book Desk</h2>
+            <div class="dur-pills" role="group" aria-label="Quick duration">
+              <button type="button" class="dur-pill" data-mins="30">30m</button>
+              <button type="button" class="dur-pill active" data-mins="60">1h</button>
+              <button type="button" class="dur-pill" data-mins="120">2h</button>
+              <button type="button" class="dur-pill" data-mins="240">4h</button>
+            </div>
+          </div>
+          <form id="bookingForm" class="dm-form" autocomplete="off">
+            <div class="field-row">
+              <label>Your Name
+                <input id="bkPerson" type="text" placeholder="e.g. Isuru" required />
+              </label>
+              <label>Purpose / Title
+                <input id="bkTitle" type="text" placeholder="e.g. Lab Report Work" required />
+              </label>
+            </div>
+            <div class="field-row three">
+              <label>Date
+                <input id="bkDate" type="date" required />
+              </label>
+              <label>Start
+                <input id="bkStart" type="time" required />
+              </label>
+              <label>End
+                <input id="bkEnd" type="time" required />
+              </label>
+            </div>
             <label>Notes <span class="opt">(optional)</span>
-              <input id="mtNotes" type="text" placeholder="Room / link / topic" />
+              <input id="bkNotes" type="text" placeholder="Shown on web & desk status" />
             </label>
-          </div>
-          <button id="mtSubmitBtn" type="submit" class="secondary-btn">
-            <span>Add Meeting Reminder</span>
-          </button>
-        </form>
-      </div>
-    </section>
-
-    <!-- Schedule Tabs -->
-    <section class="glass-card schedule-section reveal" style="--delay:220ms">
-      <div class="tabs-bar">
-        <div class="tab-group" role="tablist">
-          <button class="tab-btn active" data-tab="bookings" role="tab" type="button">Bookings</button>
-          <button class="tab-btn" data-tab="meetings" role="tab" type="button">Meetings</button>
-          <button class="tab-btn" data-tab="blocks" role="tab" type="button">Time Blocks</button>
+            <button id="bkSubmitBtn" type="submit" class="primary-btn">Reserve Desk Slot</button>
+          </form>
         </div>
-        <button id="refreshBtn" class="ghost-btn" type="button">↻ Refresh</button>
-      </div>
 
-      <div id="tab-bookings" class="tab-panel active">
-        <div id="bookingsList" class="items-list"></div>
-      </div>
-      <div id="tab-meetings" class="tab-panel">
-        <div id="meetingsList" class="items-list"></div>
-      </div>
-      <div id="tab-blocks" class="tab-panel">
-        <div id="blocksList" class="items-list"></div>
-      </div>
-    </section>
-  </div>
+        <div class="glass-card">
+          <div class="card-head">
+            <h2>Schedule Meeting</h2>
+            <span class="head-hint">Triggers ESP32 reminder buzzer</span>
+          </div>
+          <form id="meetingForm" class="dm-form" autocomplete="off">
+            <label>Meeting Title
+              <input id="mtTitle" type="text" placeholder="e.g. Supervisor Sync" required />
+            </label>
+            <div class="field-row three">
+              <label>Date
+                <input id="mtDate" type="date" required />
+              </label>
+              <label>Time
+                <input id="mtTime" type="time" required />
+              </label>
+              <label>Duration (min)
+                <input id="mtDuration" type="number" min="5" max="480" value="30" required />
+              </label>
+            </div>
+            <div class="field-row">
+              <label>Remind Before (min)
+                <input id="mtRemind" type="number" min="0" max="120" value="10" required />
+              </label>
+              <label>Notes <span class="opt">(optional)</span>
+                <input id="mtNotes" type="text" placeholder="Room / link / topic" />
+              </label>
+            </div>
+            <button id="mtSubmitBtn" type="submit" class="secondary-btn">Add Meeting Reminder</button>
+          </form>
+        </div>
+      </section>
 
-  <!-- Admin Drawer / Modal -->
-  <div id="adminModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">
-    <div class="modal-backdrop" data-close="adminModal"></div>
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3 id="adminModalTitle">Admin Control Center</h3>
-        <button id="adminCloseBtn" class="icon-btn small" type="button" aria-label="Close">✕</button>
-      </div>
+      <!-- Live Busy Slots Helper for Selected Date -->
+      <section class="glass-card reveal" style="--delay:70ms">
+        <div class="card-head">
+          <h2>Reserved Slots on Selected Date</h2>
+          <span id="bookBusyDateLabel" class="mono muted-tag">Today</span>
+        </div>
+        <div id="bookBusyList" class="items-list"></div>
+      </section>
+    </main>
 
-      <div id="adminLoginView">
-        <p class="modal-desc">Sign in to override desk status, manage blocks, trigger the ESP32 buzzer, and edit or delete entries.</p>
+    <!-- ===================================================
+         PAGE 3: FULL SCHEDULE
+         =================================================== -->
+    <main id="page-schedule" class="tab-page">
+      <section class="glass-card reveal">
+        <div class="tabs-bar">
+          <div class="tab-group" role="tablist">
+            <button class="subtab-btn active" data-subtab="bookings" role="tab" type="button">
+              Bookings <span id="countBookings" class="tab-count">0</span>
+            </button>
+            <button class="subtab-btn" data-subtab="meetings" role="tab" type="button">
+              Meetings <span id="countMeetings" class="tab-count">0</span>
+            </button>
+            <button class="subtab-btn" data-subtab="blocks" role="tab" type="button">
+              Time Blocks <span id="countBlocks" class="tab-count">0</span>
+            </button>
+          </div>
+          <button id="scheduleRefreshBtn" class="ghost-btn" type="button">↻ Refresh</button>
+        </div>
+
+        <div id="subtab-bookings" class="subtab-panel active">
+          <div id="bookingsList" class="items-list"></div>
+        </div>
+        <div id="subtab-meetings" class="subtab-panel">
+          <div id="meetingsList" class="items-list"></div>
+        </div>
+        <div id="subtab-blocks" class="subtab-panel">
+          <div id="blocksList" class="items-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ===================================================
+         PAGE 4: ADMIN PANEL (WITH LIVE OLED DISPLAY MIRROR)
+         =================================================== -->
+    <main id="page-admin" class="tab-page">
+      <!-- Admin Sign-In Gate -->
+      <section id="adminLoginCard" class="glass-card admin-login-card reveal">
+        <div class="login-icon-wrap" aria-hidden="true">
+          <svg viewBox="0 0 64 64" class="mini-face">
+            <rect x="4" y="4" width="56" height="56" rx="18" class="mini-shell" />
+            <rect x="19" y="19" width="9.5" height="16" rx="4.75" class="mini-eye" />
+            <rect x="35.5" y="19" width="9.5" height="16" rx="4.75" class="mini-eye" />
+            <path d="M24 43.5c4.8 3.4 11.2 3.4 16 0" class="mini-mouth" />
+          </svg>
+        </div>
+        <h2>Admin Control Center</h2>
+        <p class="modal-desc">Sign in to access the live ESP32-C3 OLED Display Mirror, Green/Blue LED monitor, remote B1/B2 controls, buzzer alerts, status overrides, and blackout blocks.</p>
         <form id="adminLoginForm" class="dm-form">
           <label>Username
             <input id="adminUser" type="text" placeholder="admin" value="admin" required />
@@ -321,53 +356,166 @@
             <input id="adminPass" type="password" placeholder="••••••••" required />
           </label>
           <div id="adminLoginErr" class="form-err hidden"></div>
-          <button type="submit" class="primary-btn"><span>Sign In</span></button>
+          <button type="submit" class="primary-btn">Sign In to Admin Panel</button>
         </form>
-      </div>
+      </section>
 
-      <div id="adminPanelView" class="hidden">
-        <div class="adm-section">
-          <div class="adm-sec-title">Live Status Override</div>
-          <div class="status-grid">
-            <button type="button" class="status-pick" data-status="FREE">FREE</button>
-            <button type="button" class="status-pick" data-status="OCCUPIED">OCCUPIED</button>
-            <button type="button" class="status-pick" data-status="AWAY">AWAY</button>
-            <button type="button" class="status-pick" data-status="MEETING">MEETING</button>
-            <button type="button" class="status-pick" data-status="BLOCKED">BLOCKED</button>
+      <!-- Authenticated Admin Workspace -->
+      <div id="adminConsole" class="admin-console hidden">
+        <!-- 1) LIVE HARDWARE OLED DISPLAY MIRROR -->
+        <section class="glass-card oled-admin-card reveal">
+          <div class="card-head">
+            <div>
+              <h2>Live Hardware Display Mirror</h2>
+              <p class="card-sub">Mirrors your ESP32-C3 128×64 OLED screen, dual LEDs (Green &amp; Blue), and session state</p>
+            </div>
+            <div class="head-actions">
+              <span id="previewModeBadge" class="badge">LIVE SYNC</span>
+              <button id="adminLogoutBtn" class="ghost-btn" type="button">Sign Out</button>
+            </div>
           </div>
-          <div class="field-row">
-            <label>Current User
-              <input id="admCurrentUser" type="text" placeholder="Optional name" />
-            </label>
-            <label>Status Note
-              <input id="admStatusNote" type="text" placeholder="Shown on OLED & web" />
-            </label>
-          </div>
-          <button id="admSaveStatusBtn" type="button" class="primary-btn">Apply Status</button>
-        </div>
 
-        <div class="adm-section">
-          <div class="adm-sec-title">Remote Hardware Session Actions</div>
-          <div class="session-grid">
-            <button type="button" class="q-act session-act" data-action="confirm_arrival">Confirm Arrival</button>
-            <button type="button" class="q-act session-act" data-action="temp_out">Temp Out</button>
-            <button type="button" class="q-act session-act" data-action="return_desk">Return Desk</button>
-            <button type="button" class="q-act danger session-act" data-action="end_session">End Session</button>
-          </div>
-        </div>
+          <div class="mirror-layout">
+            <!-- Realistic Enclosure Bezel -->
+            <div class="oled-bezel-lg">
+              <div class="oled-top-leds">
+                <span class="hw-label">ESP32-C3 · SSD1306 128×64</span>
+                <div class="led-pair">
+                  <div class="led-item">
+                    <span id="ledGreenDot" class="hw-led green" title="Green LED (GPIO 1)"></span>
+                    <span class="led-tag">GRN</span>
+                  </div>
+                  <div class="led-item">
+                    <span id="ledBlueDot" class="hw-led blue" title="Blue LED (GPIO 0)"></span>
+                    <span class="led-tag">BLU</span>
+                  </div>
+                </div>
+              </div>
 
-        <div class="adm-section">
-          <div class="adm-sec-title">ESP32-C3 Buzzer Alert</div>
-          <div class="buzz-grid">
-            <button type="button" class="buzz-btn" data-pattern="short">Short</button>
-            <button type="button" class="buzz-btn" data-pattern="double">Double</button>
-            <button type="button" class="buzz-btn" data-pattern="meeting">Meeting</button>
-            <button type="button" class="buzz-btn muted" data-pattern="none">Mute</button>
-          </div>
-        </div>
+              <div id="oledScreen" class="oled-screen-lg">
+                <div class="oled-header">
+                  <span id="oledTime">--:--</span>
+                  <span id="oledConn">SYNC...</span>
+                </div>
+                <div class="oled-body">
+                  <div class="oled-lines">
+                    <div id="oledL1" class="oled-l1">DESK FREE</div>
+                    <div id="oledL2" class="oled-l2">Available now</div>
+                    <div id="oledL3" class="oled-l3">No events</div>
+                  </div>
+                  <svg class="oled-ring-svg" viewBox="0 0 36 36" aria-hidden="true">
+                    <circle cx="18" cy="18" r="13" class="oled-ring-track" />
+                    <circle cx="18" cy="18" r="13" id="oledRingArc" class="oled-ring-fill" />
+                    <text x="18" y="21" text-anchor="middle" id="oledRingTxt" class="oled-ring-txt">OK</text>
+                  </svg>
+                </div>
+                <div id="oledFooter" class="oled-footer">B1:BOOK   HOLD B1:1H</div>
+              </div>
 
-        <div class="adm-section">
-          <div class="adm-sec-title">Add Admin Time Block</div>
+              <div class="led-readout-row">
+                <span>Green (GPIO 1): <strong id="ledGreenState">OFF</strong></span>
+                <span>Blue (GPIO 0): <strong id="ledBlueState">OFF</strong></span>
+              </div>
+            </div>
+
+            <!-- Animated Scenario Graphic + Controls -->
+            <div class="mirror-side">
+              <div class="anim-stage-card">
+                <div id="oledAnimStage" class="anim-icon-box" aria-hidden="true"></div>
+                <div class="anim-copy">
+                  <div class="adm-sec-title">Display Scenario</div>
+                  <div id="oledAnimLabel" class="anim-label">Desk Ready</div>
+                  <p id="oledAnimDesc" class="card-sub">Showing live hardware state synced from Redis.</p>
+                </div>
+              </div>
+
+              <!-- Scenario Preview Switcher -->
+              <div class="sim-bar" role="group" aria-label="Preview display scenario">
+                <button type="button" class="sim-btn active" data-sim="live">Live</button>
+                <button type="button" class="sim-btn" data-sim="FREE">Free</button>
+                <button type="button" class="sim-btn" data-sim="ARRIVE">Arrive?</button>
+                <button type="button" class="sim-btn" data-sim="OCCUPIED">In Desk</button>
+                <button type="button" class="sim-btn" data-sim="AWAY">Temp Out</button>
+                <button type="button" class="sim-btn" data-sim="MEETING">Meeting</button>
+                <button type="button" class="sim-btn" data-sim="BLOCKED">Blocked</button>
+              </div>
+
+              <!-- Remote B1 / B2 Hardware Session Actions -->
+              <div class="remote-box">
+                <div class="adm-sec-title">Remote Hardware Buttons (B1 / B2)</div>
+                <div class="session-grid">
+                  <button type="button" class="q-act session-act" data-action="confirm_arrival">B1: Check In</button>
+                  <button type="button" class="q-act session-act" data-action="temp_out">B1: Temp Out</button>
+                  <button type="button" class="q-act session-act" data-action="return_desk">B1: Return</button>
+                  <button type="button" class="q-act danger session-act" data-action="end_session">B2: End Session</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hardware Telemetry Strip -->
+          <div class="hw-telemetry-grid">
+            <div class="tel-tile"><span>Firmware</span><strong id="hwFw">—</strong></div>
+            <div class="tel-tile"><span>IP Address</span><strong id="hwIp">—</strong></div>
+            <div class="tel-tile"><span>Wi-Fi RSSI</span><strong id="hwRssi">—</strong></div>
+            <div class="tel-tile"><span>Uptime</span><strong id="hwUptime">—</strong></div>
+            <div class="tel-tile"><span>Last Sync</span><strong id="hwSyncAgo">—</strong></div>
+            <div class="tel-tile"><span>Last Event</span><strong id="hwLastEvent">—</strong></div>
+          </div>
+        </section>
+
+        <!-- 2) Status Override + Buzzer Control -->
+        <section class="forms-grid reveal" style="--delay:60ms">
+          <div class="glass-card">
+            <div class="card-head">
+              <h2>Live Status Override</h2>
+            </div>
+            <div class="dm-form">
+              <div class="status-grid">
+                <button type="button" class="status-pick" data-status="FREE">FREE</button>
+                <button type="button" class="status-pick" data-status="OCCUPIED">OCCUPIED</button>
+                <button type="button" class="status-pick" data-status="AWAY">AWAY</button>
+                <button type="button" class="status-pick" data-status="MEETING">MEETING</button>
+                <button type="button" class="status-pick" data-status="BLOCKED">BLOCKED</button>
+              </div>
+              <div class="field-row">
+                <label>Current User
+                  <input id="admCurrentUser" type="text" placeholder="Optional name" />
+                </label>
+                <label>Status Note
+                  <input id="admStatusNote" type="text" placeholder="Shown on OLED & web" />
+                </label>
+              </div>
+              <button id="admSaveStatusBtn" type="button" class="primary-btn">Apply Status</button>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-head">
+              <h2>ESP32-C3 Buzzer &amp; Diagnostics</h2>
+            </div>
+            <div class="dm-form">
+              <div class="adm-sec-title">Trigger Buzzer Pattern</div>
+              <div class="buzz-grid">
+                <button type="button" class="buzz-btn" data-pattern="short">Short</button>
+                <button type="button" class="buzz-btn" data-pattern="double">Double</button>
+                <button type="button" class="buzz-btn" data-pattern="meeting">Meeting</button>
+                <button type="button" class="buzz-btn muted" data-pattern="none">Mute</button>
+              </div>
+              <div class="health-bar">
+                <button id="healthCheckBtn" type="button" class="secondary-btn">Run /api/health Check</button>
+              </div>
+              <pre id="healthOutput" class="health-out hidden"></pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3) Blackout / Time Blocks Manager -->
+        <section class="glass-card reveal" style="--delay:100ms">
+          <div class="card-head">
+            <h2>Date &amp; Time Blackout Blocks</h2>
+            <span class="head-hint">Blocks prevent new bookings during locked hours</span>
+          </div>
           <form id="blockForm" class="dm-form">
             <div class="field-row">
               <label>Block Title
@@ -394,15 +542,25 @@
             </div>
             <button type="submit" class="secondary-btn">Add Time Block</button>
           </form>
-          <div id="admBlocksList" class="mini-list"></div>
-        </div>
+          <div id="admBlocksList" class="items-list mt-14"></div>
+        </section>
 
-        <button id="adminLogoutBtn" type="button" class="ghost-btn full-w">Sign Out</button>
+        <!-- 4) Quick Manage Bookings & Meetings -->
+        <section class="forms-grid reveal" style="--delay:140ms">
+          <div class="glass-card">
+            <div class="card-head"><h2>Manage Bookings</h2></div>
+            <div id="admBookingsList" class="items-list"></div>
+          </div>
+          <div class="glass-card">
+            <div class="card-head"><h2>Manage Meetings</h2></div>
+            <div id="admMeetingsList" class="items-list"></div>
+          </div>
+        </section>
       </div>
-    </div>
+    </main>
   </div>
 
-  <!-- Admin Edit Booking / Meeting Modal -->
+  <!-- Edit Booking / Meeting Modal -->
   <div id="editModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
     <div class="modal-backdrop" data-close="editModal"></div>
     <div class="modal-card narrow">
